@@ -1,0 +1,30 @@
+openapi: 3.0.3
+info:
+  title: Digi Dine Backend - Edge Functions
+  description: API documentation for Supabase Edge Functions.
+  version: 1.0.0
+servers:
+  - url: https://xgyyialcmzsjrrbfpnxi.supabase.co/functions/v1
+    description: dev development
+  - url: https://{projectRef}.supabase.co/functions/v1
+    description: Production
+    variables:
+      projectRef:
+        default: your-project-ref
+        description: Your Supabase project reference ID
+paths:
+  /hello-world:
+    get:
+      operationId: helloWorld
+      summary: Returns a Hello World greeting
+      description: A simple edge function that responds with the text "Hello World".
+      tags:
+        - hello-world
+      responses:
+        "200":
+          description: Successful response
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: Hello World
