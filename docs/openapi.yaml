@@ -1,8 +1,17 @@
 openapi: 3.0.3
 info:
   title: Digi Dine Backend - Edge Functions
-  description: API documentation for Supabase Edge Functions.
-  version: 1.0.0
+  description: |
+    API documentation for Supabase Edge Functions.
+
+    Each function is served under `/functions/v1/<function-name>`; the server URL
+    below already includes that prefix, so paths here begin at the function name
+    (e.g. `/restaurants`, `/auth/login`).
+
+    Authentication uses a Supabase JWT passed as `Authorization: Bearer <token>`.
+    Most endpoints require a `super_admin` role, enforced via Row Level Security.
+    The `/auth/login` and `/auth/google` endpoints are public.
+  version: 1.1.0
 servers:
   - url: https://xgyyialcmzsjrrbfpnxi.supabase.co/functions/v1
     description: dev development
@@ -12,6 +21,16 @@ servers:
       projectRef:
         default: your-project-ref
         description: Your Supabase project reference ID
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: hello-world
+  - name: auth
+  - name: restaurants
+  - name: subscription-plans
+
 paths:
   /hello-world:
     get:
@@ -20,6 +39,7 @@ paths:
       description: A simple edge function that responds with the text "Hello World".
       tags:
         - hello-world
+      security: []
       responses:
         "200":
           description: Successful response
@@ -28,3 +48,813 @@ paths:
               schema:
                 type: string
                 example: Hello World
+
+  # ------------------------------------------------------------------ auth ---
+  /auth/login:
+    post:
+      operationId: login
+      summary: Email/password login (with optional 2FA)
+      description: |
+        Authenticates with email and password. If the account has a verified
+        TOTP factor and no `twoFactorCode` is supplied, responds `401` with
+        `mfaRequired: true` and the `factorId` to challenge. Supplying a valid
+        code returns a session upgraded to AAL2.
+      tags: [auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginCredentials"
+      responses:
+        "200":
+          description: Authenticated; session returned.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResult"
+        "401":
+          description: Invalid credentials, or 2FA code required/invalid.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResult"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /auth/google:
+    post:
+      operationId: googleSignIn
+      summary: Start Google OAuth sign-in
+      description: Returns the provider URL the client should redirect the browser to.
+      tags: [auth]
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                redirectTo:
+                  type: string
+                  format: uri
+                  description: URL to return to after the OAuth callback.
+      responses:
+        "200":
+          description: OAuth URL generated.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  url:
+                    type: string
+                    format: uri
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /auth/admins:
+    post:
+      operationId: createAdmin
+      summary: Create another admin (super_admin only)
+      description: |
+        Creates a new auth user and promotes them to `super_admin`. The caller
+        must already hold the `super_admin` role.
+      tags: [auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAdminInput"
+      responses:
+        "201":
+          description: Admin created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthUser"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /auth/2fa/enroll:
+    post:
+      operationId: enrollTwoFactor
+      summary: Begin TOTP 2FA enrollment
+      description: |
+        Returns the QR code and shared secret for an authenticator app.
+        Enrollment is not active until confirmed via `/auth/2fa/verify`.
+      tags: [auth]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                friendlyName:
+                  type: string
+      responses:
+        "201":
+          description: Enrollment started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Enroll2faResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/2fa/verify:
+    post:
+      operationId: verifyTwoFactor
+      summary: Confirm a TOTP code to activate 2FA
+      tags: [auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [factorId, code]
+              properties:
+                factorId:
+                  type: string
+                code:
+                  type: string
+                  example: "123456"
+      responses:
+        "200":
+          description: 2FA enabled.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
+                    example: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /auth/2fa:
+    delete:
+      operationId: disableTwoFactor
+      summary: Disable 2FA
+      description: Unenrolls the given TOTP factor, or the only enrolled one if omitted.
+      tags: [auth]
+      parameters:
+        - name: factorId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 2FA disabled.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled:
+                    type: boolean
+                    example: false
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /auth/logout:
+    post:
+      operationId: logout
+      summary: End the current session
+      tags: [auth]
+      responses:
+        "200":
+          description: Signed out.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # ----------------------------------------------------------- restaurants ---
+  /restaurants:
+    get:
+      operationId: listRestaurants
+      summary: List restaurants
+      tags: [restaurants]
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/RestaurantStatus"
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: A list of restaurants.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Restaurant"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      operationId: onboardRestaurant
+      summary: Onboard a new restaurant
+      tags: [restaurants]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRestaurantInput"
+      responses:
+        "201":
+          description: Restaurant created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Restaurant"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /restaurants/export:
+    get:
+      operationId: exportRestaurants
+      summary: Export restaurants as CSV
+      tags: [restaurants]
+      responses:
+        "200":
+          description: CSV export.
+          content:
+            text/csv:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /restaurants/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdParam"
+    get:
+      operationId: getRestaurant
+      summary: Get a restaurant by ID
+      tags: [restaurants]
+      responses:
+        "200":
+          description: The restaurant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Restaurant"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateRestaurant
+      summary: Update a restaurant (partial)
+      description: "Also used to resume a suspended restaurant via `status: active`."
+      tags: [restaurants]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateRestaurantInput"
+      responses:
+        "200":
+          description: Updated restaurant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Restaurant"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /restaurants/{id}/suspend:
+    parameters:
+      - $ref: "#/components/parameters/IdParam"
+    post:
+      operationId: suspendRestaurant
+      summary: Suspend a restaurant
+      tags: [restaurants]
+      responses:
+        "200":
+          description: Suspended restaurant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Restaurant"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ---------------------------------------------------- subscription-plans ---
+  /subscription-plans:
+    get:
+      operationId: listSubscriptionPlans
+      summary: List subscription plans
+      tags: [subscription-plans]
+      parameters:
+        - name: activeOnly
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: A list of plans.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SubscriptionPlan"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      operationId: createSubscriptionPlan
+      summary: Create a subscription plan
+      tags: [subscription-plans]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePlanInput"
+      responses:
+        "201":
+          description: Plan created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriptionPlan"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /subscription-plans/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdParam"
+    get:
+      operationId: getSubscriptionPlan
+      summary: Get a subscription plan by ID
+      tags: [subscription-plans]
+      responses:
+        "200":
+          description: The plan.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriptionPlan"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      operationId: replaceSubscriptionPlan
+      summary: Update a subscription plan
+      tags: [subscription-plans]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdatePlanInput"
+      responses:
+        "200":
+          description: Updated plan.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriptionPlan"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateSubscriptionPlan
+      summary: Update a subscription plan (partial)
+      tags: [subscription-plans]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdatePlanInput"
+      responses:
+        "200":
+          description: Updated plan.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriptionPlan"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /subscription-plans/{id}/features:
+    parameters:
+      - $ref: "#/components/parameters/IdParam"
+    get:
+      operationId: listPlanFeatures
+      summary: List a plan's features with their enabled toggle
+      tags: [subscription-plans]
+      responses:
+        "200":
+          description: Features linked to the plan.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PlanFeature"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      operationId: setPlanFeatures
+      summary: Set a plan's feature access (toggle enabled)
+      description: |
+        Upserts each `(plan_id, feature_id)` link, flipping its `enabled` flag.
+        Returns the plan's full feature list afterwards.
+      tags: [subscription-plans]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/PlanFeatureToggle"
+      responses:
+        "200":
+          description: Updated feature list.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PlanFeature"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Supabase access token (JWT).
+
+  parameters:
+    IdParam:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    BadRequest:
+      description: The request could not be processed.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: Missing or invalid authentication.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Authenticated but not permitted (e.g. not a super_admin).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Resource not found.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ValidationError:
+      description: Input failed validation.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+        details:
+          nullable: true
+      required: [error]
+
+    # --- enums ---
+    RestaurantStatus:
+      type: string
+      enum: [active, suspended]
+    BillingCycle:
+      type: string
+      enum: [monthly, yearly]
+    FeatureCategory:
+      type: string
+      enum: [ordering, payments, insights, scale_support]
+    FeatureKey:
+      type: string
+      enum:
+        - digital_menu_modifiers
+        - qr_per_table
+        - live_order_board
+        - pay_at_counter
+        - card_payments
+        - tipping
+        - standard_analytics
+        - advanced_insights
+        - unlimited_tables
+        - multi_location
+    UserRole:
+      type: string
+      enum: [super_admin, restaurant_member]
+
+    # --- auth ---
+    LoginCredentials:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+        twoFactorCode:
+          type: string
+          description: One-time TOTP code; required when 2FA is enabled.
+    LoginResult:
+      type: object
+      properties:
+        session:
+          type: object
+          nullable: true
+          description: Supabase session (access_token, refresh_token, ...). Null when MFA is pending.
+        user:
+          allOf:
+            - $ref: "#/components/schemas/AuthUser"
+          nullable: true
+        mfaRequired:
+          type: boolean
+        factorId:
+          type: string
+    AuthUser:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        role:
+          $ref: "#/components/schemas/UserRole"
+    CreateAdminInput:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+    Enroll2faResult:
+      type: object
+      properties:
+        factorId:
+          type: string
+        totp:
+          type: object
+          properties:
+            qr_code:
+              type: string
+              description: SVG QR code to scan.
+            secret:
+              type: string
+            uri:
+              type: string
+              description: otpauth:// provisioning URI.
+
+    # --- restaurants ---
+    Address:
+      type: object
+      required: [line1, city, postalCode, country]
+      properties:
+        line1:
+          type: string
+        line2:
+          type: string
+        city:
+          type: string
+        state:
+          type: string
+        postalCode:
+          type: string
+        country:
+          type: string
+    Restaurant:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        ownerId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        address:
+          $ref: "#/components/schemas/Address"
+        status:
+          $ref: "#/components/schemas/RestaurantStatus"
+        subscriptionId:
+          type: string
+          format: uuid
+          nullable: true
+        dateJoined:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    CreateRestaurantInput:
+      type: object
+      required: [name, email, address, planId, ownerId]
+      properties:
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        address:
+          $ref: "#/components/schemas/Address"
+        planId:
+          type: string
+          format: uuid
+          description: Subscription plan to assign on creation.
+        ownerId:
+          type: string
+          format: uuid
+          description: Owning user (public.users id). Required — owner_id is NOT NULL.
+        startTrial:
+          type: boolean
+        sendInvitationEmail:
+          type: boolean
+    UpdateRestaurantInput:
+      type: object
+      properties:
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        status:
+          $ref: "#/components/schemas/RestaurantStatus"
+        subscriptionId:
+          type: string
+          format: uuid
+
+    # --- subscription plans & features ---
+    SubscriptionPlan:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+          nullable: true
+        price:
+          type: integer
+          description: Recurring price in the smallest currency unit (e.g. cents).
+        currency:
+          type: string
+          example: USD
+        billingCycle:
+          $ref: "#/components/schemas/BillingCycle"
+        isActive:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    CreatePlanInput:
+      type: object
+      required: [name, price, currency, billingCycle]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        price:
+          type: integer
+          minimum: 0
+        currency:
+          type: string
+          example: USD
+        billingCycle:
+          $ref: "#/components/schemas/BillingCycle"
+        isActive:
+          type: boolean
+          default: true
+    UpdatePlanInput:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        price:
+          type: integer
+          minimum: 0
+        currency:
+          type: string
+        billingCycle:
+          $ref: "#/components/schemas/BillingCycle"
+        isActive:
+          type: boolean
+    Feature:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        key:
+          $ref: "#/components/schemas/FeatureKey"
+        name:
+          type: string
+        category:
+          $ref: "#/components/schemas/FeatureCategory"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    PlanFeature:
+      allOf:
+        - $ref: "#/components/schemas/Feature"
+        - type: object
+          properties:
+            enabled:
+              type: boolean
+          required: [enabled]
+    PlanFeatureToggle:
+      type: object
+      required: [featureId, enabled]
+      properties:
+        featureId:
+          type: string
+          format: uuid
+        enabled:
+          type: boolean
