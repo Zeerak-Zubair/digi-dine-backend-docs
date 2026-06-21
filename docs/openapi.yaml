@@ -10,8 +10,29 @@ info:
 
     Authentication uses a Supabase JWT passed as `Authorization: Bearer <token>`.
     Most endpoints require a `super_admin` role, enforced via Row Level Security.
-    The `/auth/login` and `/auth/google` endpoints are public.
-  version: 1.1.0
+    The `/auth/login` and `/auth/refresh` endpoints are public.
+
+    For accounts with 2FA enabled, a password-only (AAL1) session cannot reach
+    protected endpoints: they respond `403 "Two-factor authentication required"`
+    until the login is stepped up to AAL2 (see `/auth/login`).
+
+    ## Response envelope
+
+    Every JSON response — success or failure — uses a single envelope:
+
+    ```json
+    { "status": 200, "data": { ... }, "message": "" }
+    ```
+
+    - `status` mirrors the HTTP status code.
+    - `data` holds the endpoint payload (an object, array, or `null`). On errors
+      it carries structured details when available, otherwise `null`.
+    - `message` is a human-readable note: empty on success unless stated, the
+      error message on failure.
+
+    The per-endpoint schemas below describe the shape of `data`. The CSV export
+    endpoint is the only non-JSON response and is not wrapped.
+  version: 1.2.0
 servers:
   - url: https://xgyyialcmzsjrrbfpnxi.supabase.co/functions/v1
     description: dev development
@@ -53,12 +74,74 @@ paths:
   /auth/login:
     post:
       operationId: login
-      summary: Email/password login (with optional 2FA)
+      summary: Email/password login (with optional 2FA step-up)
       description: |
-        Authenticates with email and password. If the account has a verified
-        TOTP factor and no `twoFactorCode` is supplied, responds `401` with
-        `mfaRequired: true` and the `factorId` to challenge. Supplying a valid
-        code returns a session upgraded to AAL2.
+        Two-step login that avoids re-sending the password on the 2FA screen.
+
+        **Step 1 — primary:** send `{ email, password }`. If the account has a
+        verified TOTP factor, the response is `401` with `mfaRequired: true`,
+        the `factorId` to challenge, **and** the session tokens for the partial
+        (AAL1) session. That partial session cannot reach protected routes (they
+        require AAL2) until step 2 completes.
+
+        **Step 2 — 2FA step-up:** re-call this endpoint with only
+        `{ twoFactorCode }` and `Authorization: Bearer <token from step 1>`.
+        No email/password is resent — the session identifies the user. A valid
+        code upgrades the session to AAL2 and returns the final tokens.
+
+        Accounts without 2FA get their AAL2 session directly from step 1. A
+        one-shot `{ email, password, twoFactorCode }` call is also accepted.
+      tags: [auth]
+      # Auth is optional here: step 1 needs none, step 2 sends the bearer token
+      # from step 1. Listing bearerAuth lets Swagger UI attach the token when set.
+      security:
+        - {}
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/LoginCredentials"
+                - $ref: "#/components/schemas/TwoFactorStepUp"
+      responses:
+        "200":
+          description: Authenticated; AAL2 session returned (no 2FA, or step 2 succeeded).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/LoginResult"
+        "401":
+          description: >-
+            Invalid credentials or 2FA code; or step 1 of a 2FA login, where the
+            body carries `mfaRequired: true`, `factorId`, and the partial (AAL1)
+            session tokens to use for step 2.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/LoginResult"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /auth/refresh:
+    post:
+      operationId: refreshSession
+      summary: Refresh a session with a refresh token
+      description: |
+        Exchanges a valid refresh token for a new session (a fresh access token
+        and refresh token). Lets clients stay signed in once the access token
+        expires without re-entering credentials.
       tags: [auth]
       security: []
       requestBody:
@@ -66,61 +149,41 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/LoginCredentials"
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken:
+                  type: string
+                  description: The refresh token returned by `/auth/login`.
       responses:
         "200":
-          description: Authenticated; session returned.
+          description: Session refreshed. `message` is "Session refreshed".
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/LoginResult"
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RefreshResult"
         "401":
-          description: Invalid credentials, or 2FA code required/invalid.
+          description: The refresh token is invalid or expired.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/LoginResult"
+                $ref: "#/components/schemas/Error"
         "422":
           $ref: "#/components/responses/ValidationError"
 
-  /auth/google:
-    post:
-      operationId: googleSignIn
-      summary: Start Google OAuth sign-in
-      description: Returns the provider URL the client should redirect the browser to.
-      tags: [auth]
-      security: []
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                redirectTo:
-                  type: string
-                  format: uri
-                  description: URL to return to after the OAuth callback.
-      responses:
-        "200":
-          description: OAuth URL generated.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  url:
-                    type: string
-                    format: uri
-        "400":
-          $ref: "#/components/responses/BadRequest"
-
   /auth/admins:
     post:
-      operationId: createAdmin
-      summary: Create another admin (super_admin only)
+      operationId: inviteAdmin
+      summary: Invite another admin by email (super_admin only)
       description: |
-        Creates a new auth user and promotes them to `super_admin`. The caller
+        Sends an invitation email to the given address and promotes the invited
+        user to `super_admin`. The invitee sets their own password by following
+        the link in the email — no account password is created here. The caller
         must already hold the `super_admin` role.
       tags: [auth]
       requestBody:
@@ -128,14 +191,19 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateAdminInput"
+              $ref: "#/components/schemas/InviteAdminInput"
       responses:
         "201":
-          description: Admin created.
+          description: Invitation sent. `message` is "Invitation email sent".
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AuthUser"
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/AuthUser"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -150,6 +218,12 @@ paths:
       description: |
         Returns the QR code and shared secret for an authenticator app.
         Enrollment is not active until confirmed via `/auth/2fa/verify`.
+
+        Any factor the user already has is unenrolled first, so this replaces
+        the previous factor rather than adding another. If 2FA was already
+        enabled, it is turned off until the new factor is verified — and a
+        password-only (AAL1) session must step up to AAL2 before it can
+        re-enroll.
       tags: [auth]
       requestBody:
         required: false
@@ -160,13 +234,22 @@ paths:
               properties:
                 friendlyName:
                   type: string
+                  description: >-
+                    Server-side label to identify the factor (returned by
+                    GET /auth/2fa). Not shown in the authenticator app — that
+                    name comes from the issuer, set server-side via TOTP_ISSUER.
       responses:
         "201":
           description: Enrollment started.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Enroll2faResult"
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Enroll2faResult"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -175,7 +258,12 @@ paths:
   /auth/2fa/verify:
     post:
       operationId: verifyTwoFactor
-      summary: Confirm a TOTP code to activate 2FA
+      summary: Confirm an enrolled factor to activate 2FA
+      description: |
+        Activates the enrolled factor. Provide `code` (typed from an
+        authenticator app) or, as an enrollment convenience, `secret` (the
+        value returned by `/auth/2fa/enroll`) from which the current code is
+        derived server-side.
       tags: [auth]
       requestBody:
         required: true
@@ -183,30 +271,59 @@ paths:
           application/json:
             schema:
               type: object
-              required: [factorId, code]
+              required: [factorId]
               properties:
                 factorId:
                   type: string
                 code:
                   type: string
                   example: "123456"
+                  description: TOTP code. Provide this or `secret`.
+                secret:
+                  type: string
+                  description: Base32 shared secret from enroll. Provide this or `code`.
       responses:
         "200":
           description: 2FA enabled.
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  enabled:
-                    type: boolean
-                    example: true
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          enabled:
+                            type: boolean
+                            example: true
         "401":
           $ref: "#/components/responses/Unauthorized"
         "422":
           $ref: "#/components/responses/ValidationError"
 
   /auth/2fa:
+    get:
+      operationId: listTwoFactors
+      summary: List the caller's MFA factors
+      tags: [auth]
+      responses:
+        "200":
+          description: The caller's enrolled factors.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Factor"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
     delete:
       operationId: disableTwoFactor
       summary: Disable 2FA
@@ -224,11 +341,16 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  enabled:
-                    type: boolean
-                    example: false
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          enabled:
+                            type: boolean
+                            example: false
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
@@ -241,15 +363,20 @@ paths:
       tags: [auth]
       responses:
         "200":
-          description: Signed out.
+          description: Signed out. `message` is "User successfully logged out".
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  ok:
-                    type: boolean
-                    example: true
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          ok:
+                            type: boolean
+                            example: true
         "401":
           $ref: "#/components/responses/Unauthorized"
 
@@ -280,9 +407,14 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/Restaurant"
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Restaurant"
         "401":
           $ref: "#/components/responses/Unauthorized"
     post:
@@ -301,7 +433,12 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Restaurant"
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Restaurant"
         "400":
           $ref: "#/components/responses/BadRequest"
         "422":
@@ -335,7 +472,12 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Restaurant"
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Restaurant"
         "404":
           $ref: "#/components/responses/NotFound"
     patch:
@@ -355,7 +497,12 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Restaurant"
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Restaurant"
         "404":
           $ref: "#/components/responses/NotFound"
         "422":
@@ -374,7 +521,12 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Restaurant"
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Restaurant"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -395,9 +547,14 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/SubscriptionPlan"
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/SubscriptionPlan"
         "401":
           $ref: "#/components/responses/Unauthorized"
     post:
@@ -416,7 +573,12 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/SubscriptionPlan"
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/SubscriptionPlan"
         "422":
           $ref: "#/components/responses/ValidationError"
 
@@ -433,7 +595,12 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/SubscriptionPlan"
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/SubscriptionPlan"
         "404":
           $ref: "#/components/responses/NotFound"
     put:
@@ -452,7 +619,12 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/SubscriptionPlan"
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/SubscriptionPlan"
         "404":
           $ref: "#/components/responses/NotFound"
     patch:
@@ -471,7 +643,12 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/SubscriptionPlan"
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/SubscriptionPlan"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -488,9 +665,14 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/PlanFeature"
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/PlanFeature"
         "404":
           $ref: "#/components/responses/NotFound"
     put:
@@ -514,9 +696,14 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/PlanFeature"
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/PlanFeature"
         "400":
           $ref: "#/components/responses/BadRequest"
         "422":
@@ -572,14 +759,35 @@ components:
             $ref: "#/components/schemas/Error"
 
   schemas:
-    Error:
+    # The envelope every JSON response is wrapped in. Endpoint schemas below
+    # describe the `data` member; compose with `allOf` to override its type.
+    ResponseEnvelope:
       type: object
+      required: [status, data, message]
       properties:
-        error:
-          type: string
-        details:
+        status:
+          type: integer
+          description: Mirrors the HTTP status code.
+          example: 200
+        data:
           nullable: true
-      required: [error]
+          description: The endpoint payload; null when there is none.
+        message:
+          type: string
+          description: Human-readable note; empty on success unless stated.
+          example: ""
+    Error:
+      allOf:
+        - $ref: "#/components/schemas/ResponseEnvelope"
+        - type: object
+          properties:
+            data:
+              nullable: true
+              description: Structured error details when available, otherwise null.
+            message:
+              type: string
+              description: The error message.
+              example: Resource not found
 
     # --- enums ---
     RestaurantStatus:
@@ -621,14 +829,32 @@ components:
           format: password
         twoFactorCode:
           type: string
-          description: One-time TOTP code; required when 2FA is enabled.
+          description: >-
+            One-time TOTP code. Optional — supply it here only for a one-shot
+            login; the usual flow sends it in a separate step-up call
+            (see TwoFactorStepUp).
+    TwoFactorStepUp:
+      type: object
+      required: [twoFactorCode]
+      properties:
+        twoFactorCode:
+          type: string
+          example: "123456"
+          description: >-
+            TOTP code for step 2 of a 2FA login. Send with
+            `Authorization: Bearer <token from step 1>`; no email/password.
     LoginResult:
       type: object
       properties:
-        session:
-          type: object
-          nullable: true
-          description: Supabase session (access_token, refresh_token, ...). Null when MFA is pending.
+        token:
+          type: string
+          description: "JWT access token. Send as `Authorization: Bearer <token>`. On a 2FA step-1 response this is the partial (AAL1) token used for step 2."
+        refreshToken:
+          type: string
+          description: Long-lived token used to obtain a new access token when it expires.
+        expiresIn:
+          type: integer
+          description: Seconds until the access token expires.
         user:
           allOf:
             - $ref: "#/components/schemas/AuthUser"
@@ -637,6 +863,21 @@ components:
           type: boolean
         factorId:
           type: string
+    RefreshResult:
+      type: object
+      required: [token, refreshToken, expiresIn, user]
+      properties:
+        token:
+          type: string
+          description: "Fresh JWT access token. Send as `Authorization: Bearer <token>`."
+        refreshToken:
+          type: string
+          description: Fresh refresh token to use for the next refresh.
+        expiresIn:
+          type: integer
+          description: Seconds until the new access token expires.
+        user:
+          $ref: "#/components/schemas/AuthUser"
     AuthUser:
       type: object
       properties:
@@ -646,18 +887,27 @@ components:
         email:
           type: string
           format: email
+        fullName:
+          type: string
+          nullable: true
+          description: User's display name; null if not set.
         role:
           $ref: "#/components/schemas/UserRole"
-    CreateAdminInput:
+    InviteAdminInput:
       type: object
-      required: [email, password]
+      required: [email]
       properties:
         email:
           type: string
           format: email
-        password:
+          description: Address to send the admin invitation to.
+        fullName:
           type: string
-          format: password
+          description: Display name stored on the invited user's profile.
+        redirectTo:
+          type: string
+          format: uri
+          description: Where the invite link lands after the invitee sets a password.
     Enroll2faResult:
       type: object
       properties:
@@ -674,6 +924,27 @@ components:
             uri:
               type: string
               description: otpauth:// provisioning URI.
+    Factor:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        friendlyName:
+          type: string
+          nullable: true
+        factorType:
+          type: string
+          example: totp
+        status:
+          type: string
+          enum: [verified, unverified]
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
 
     # --- restaurants ---
     Address:
