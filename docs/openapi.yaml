@@ -419,7 +419,12 @@ paths:
           $ref: "#/components/responses/Unauthorized"
     post:
       operationId: onboardRestaurant
-      summary: Onboard a new restaurant
+      summary: Onboard a new restaurant and invite its owner (super_admin only)
+      description: |
+        Provisions the restaurant owner's account (role `restaurant_owner`),
+        emails them an invitation to set a password (unless
+        `sendInvitationEmail` is false), then creates the restaurant owned by
+        that account on the chosen plan. `subscription_id` is set to `planId`.
       tags: [restaurants]
       requestBody:
         required: true
@@ -429,7 +434,7 @@ paths:
               $ref: "#/components/schemas/CreateRestaurantInput"
       responses:
         "201":
-          description: Restaurant created.
+          description: Restaurant created; owner invited.
           content:
             application/json:
               schema:
@@ -814,7 +819,10 @@ components:
         - multi_location
     UserRole:
       type: string
-      enum: [super_admin, restaurant_member]
+      enum: [super_admin, restaurant_owner, restaurant_member]
+    MediaAssetType:
+      type: string
+      enum: [profile_picture, avatar, logo, banner, cover]
 
     # --- auth ---
     LoginCredentials:
@@ -947,22 +955,6 @@ components:
           format: date-time
 
     # --- restaurants ---
-    Address:
-      type: object
-      required: [line1, city, postalCode, country]
-      properties:
-        line1:
-          type: string
-        line2:
-          type: string
-        city:
-          type: string
-        state:
-          type: string
-        postalCode:
-          type: string
-        country:
-          type: string
     Restaurant:
       type: object
       properties:
@@ -977,14 +969,27 @@ components:
         email:
           type: string
           format: email
-        address:
-          $ref: "#/components/schemas/Address"
+        city:
+          type: string
         status:
           $ref: "#/components/schemas/RestaurantStatus"
         subscriptionId:
           type: string
           format: uuid
           nullable: true
+          description: Assigned subscription plan id (FK to subscription_plans).
+        logoId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Restaurant logo; references media_assets(id).
+        featureAccess:
+          type: object
+          additionalProperties:
+            type: boolean
+          description: >-
+            Per-restaurant feature override map (FeatureKey -> boolean);
+            overrides plan-granted features.
         dateJoined:
           type: string
           format: date-time
@@ -996,27 +1001,32 @@ components:
           format: date-time
     CreateRestaurantInput:
       type: object
-      required: [name, email, address, planId, ownerId]
+      required: [restaurantName, ownerEmail, ownerName, planId]
       properties:
-        name:
+        restaurantName:
           type: string
-        email:
+        city:
+          type: string
+        ownerEmail:
           type: string
           format: email
-        address:
-          $ref: "#/components/schemas/Address"
+          description: Email of the restaurant owner to invite.
+        ownerName:
+          type: string
+          description: Display name for the restaurant owner.
         planId:
           type: string
           format: uuid
-          description: Subscription plan to assign on creation.
-        ownerId:
-          type: string
-          format: uuid
-          description: Owning user (public.users id). Required — owner_id is NOT NULL.
-        startTrial:
+          description: Subscription plan to assign; stored as the restaurant's subscription_id.
+        enable14DayTrial:
           type: boolean
+          description: >-
+            Opt-in to a 14-day trial. Accepted but not yet persisted — needs a
+            subscriptions/trial table.
         sendInvitationEmail:
           type: boolean
+          default: true
+          description: Email the owner an invitation to set a password (default true).
     UpdateRestaurantInput:
       type: object
       properties:
@@ -1030,6 +1040,34 @@ components:
         subscriptionId:
           type: string
           format: uuid
+        logoId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Set/clear the restaurant logo (media_assets id, or null to clear).
+        featureAccess:
+          type: object
+          additionalProperties:
+            type: boolean
+          description: Replace the per-restaurant feature override map (FeatureKey -> boolean).
+
+    # --- media assets ---
+    MediaAsset:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        assetType:
+          $ref: "#/components/schemas/MediaAssetType"
+        assetUrl:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
 
     # --- subscription plans & features ---
     SubscriptionPlan:
@@ -1053,6 +1091,11 @@ components:
           $ref: "#/components/schemas/BillingCycle"
         isActive:
           type: boolean
+        logoId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Plan logo; references media_assets(id).
         createdAt:
           type: string
           format: date-time
