@@ -565,6 +565,11 @@ paths:
     post:
       operationId: createSubscriptionPlan
       summary: Create a subscription plan
+      description: >
+        Accepts either application/json (no logo) or multipart/form-data with an
+        optional `logo` image file. When a logo is sent it is uploaded to the
+        media-assets storage bucket, recorded in media_assets, and linked via the
+        plan's logoId.
       tags: [subscription-plans]
       requestBody:
         required: true
@@ -572,6 +577,9 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/CreatePlanInput"
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/CreatePlanForm"
       responses:
         "201":
           description: Plan created.
@@ -1121,6 +1129,32 @@ components:
         isActive:
           type: boolean
           default: true
+    CreatePlanForm:
+      type: object
+      description: >
+        Multipart form variant of CreatePlanInput. Scalar fields arrive as form
+        strings; the optional `logo` is the image file persisted to storage.
+      required: [name, price, currency, billingCycle]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        price:
+          type: integer
+          minimum: 0
+        currency:
+          type: string
+          example: USD
+        billingCycle:
+          $ref: "#/components/schemas/BillingCycle"
+        isActive:
+          type: boolean
+          default: true
+        logo:
+          type: string
+          format: binary
+          description: Optional plan logo image file.
     UpdatePlanInput:
       type: object
       properties:
