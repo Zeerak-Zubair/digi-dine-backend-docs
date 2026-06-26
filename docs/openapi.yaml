@@ -32,7 +32,7 @@ info:
 
     The per-endpoint schemas below describe the shape of `data`. The CSV export
     endpoint is the only non-JSON response and is not wrapped.
-  version: 1.2.0
+  version: 1.3.0
 servers:
   - url: https://xgyyialcmzsjrrbfpnxi.supabase.co/functions/v1
     description: dev development
@@ -51,6 +51,7 @@ tags:
   - name: auth
   - name: restaurants
   - name: subscription-plans
+  - name: features
 
 paths:
   /hello-world:
@@ -391,6 +392,16 @@ paths:
           in: query
           schema:
             $ref: "#/components/schemas/RestaurantStatus"
+        - name: name
+          in: query
+          description: Case-insensitive partial match on restaurant name.
+          schema:
+            type: string
+        - name: city
+          in: query
+          description: Case-insensitive partial match on city.
+          schema:
+            type: string
         - name: limit
           in: query
           schema:
@@ -403,7 +414,7 @@ paths:
             default: 0
       responses:
         "200":
-          description: A list of restaurants.
+          description: Paginated list of restaurants with global status counts.
           content:
             application/json:
               schema:
@@ -412,9 +423,7 @@ paths:
                   - type: object
                     properties:
                       data:
-                        type: array
-                        items:
-                          $ref: "#/components/schemas/Restaurant"
+                        $ref: "#/components/schemas/RestaurantListResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
     post:
@@ -469,11 +478,12 @@ paths:
       - $ref: "#/components/parameters/IdParam"
     get:
       operationId: getRestaurant
-      summary: Get a restaurant by ID
+      summary: Get a restaurant by ID (enriched detail view)
+      description: Returns the full RestaurantDetail including MRR, live counts, subscription summary, and last 5 activity log entries.
       tags: [restaurants]
       responses:
         "200":
-          description: The restaurant.
+          description: Enriched restaurant detail.
           content:
             application/json:
               schema:
@@ -482,7 +492,7 @@ paths:
                   - type: object
                     properties:
                       data:
-                        $ref: "#/components/schemas/Restaurant"
+                        $ref: "#/components/schemas/RestaurantDetail"
         "404":
           $ref: "#/components/responses/NotFound"
     patch:
@@ -722,6 +732,120 @@ paths:
         "422":
           $ref: "#/components/responses/ValidationError"
 
+  # --------------------------------------------------------------- features ---
+  /features:
+    get:
+      operationId: listFeatures
+      summary: List all features in the catalog
+      tags: [features]
+      responses:
+        "200":
+          description: Feature catalog.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Feature"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      operationId: createFeature
+      summary: Create a feature and auto-link it to all plans (super_admin only)
+      description: Creating a feature automatically links it to every existing subscription plan with the provided `enabledForAll` toggle.
+      tags: [features]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateFeatureInput"
+      responses:
+        "201":
+          description: Feature created and linked to all existing plans.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Feature"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /features/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdParam"
+    get:
+      operationId: getFeature
+      summary: Get a feature by ID
+      tags: [features]
+      responses:
+        "200":
+          description: The feature.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Feature"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateFeature
+      summary: Update a feature (partial, super_admin only)
+      tags: [features]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateFeatureInput"
+      responses:
+        "200":
+          description: Updated feature.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Feature"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deleteFeature
+      summary: Delete a feature (super_admin only)
+      description: Cascades to all subscription_plan_features links.
+      tags: [features]
+      responses:
+        "200":
+          description: Feature deleted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResponseEnvelope"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -805,7 +929,7 @@ components:
     # --- enums ---
     RestaurantStatus:
       type: string
-      enum: [active, suspended]
+      enum: [active, trial, suspended, past_due]
     BillingCycle:
       type: string
       enum: [monthly, yearly]
@@ -1001,6 +1125,11 @@ components:
         dateJoined:
           type: string
           format: date-time
+        trialEndsAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the trial ends; null if not in trial.
         createdAt:
           type: string
           format: date-time
@@ -1029,8 +1158,7 @@ components:
         enable14DayTrial:
           type: boolean
           description: >-
-            Opt-in to a 14-day trial. Accepted but not yet persisted — needs a
-            subscriptions/trial table.
+            When true, sets status to `trial` and trialEndsAt to 14 days from now.
         sendInvitationEmail:
           type: boolean
           default: true
@@ -1110,6 +1238,16 @@ components:
         updatedAt:
           type: string
           format: date-time
+        logoUrl:
+          type: string
+          nullable: true
+          description: Public URL of the plan logo resolved from media_assets; present when fetched via list.
+        features:
+          type: array
+          nullable: true
+          description: Features linked to this plan with their enabled toggle; present when fetched via list.
+          items:
+            $ref: "#/components/schemas/PlanFeature"
     CreatePlanInput:
       type: object
       required: [name, price, currency, billingCycle]
@@ -1206,3 +1344,135 @@ components:
           format: uuid
         enabled:
           type: boolean
+
+    # --- restaurants (enriched views) ---
+    RestaurantSubscriptionSummary:
+      type: object
+      properties:
+        planType:
+          type: string
+          description: Plan name, e.g. "Starter".
+        billing:
+          type: string
+          description: 'Formatted price + cycle, e.g. "$79/month" or "$948/year".'
+        lifetimeValue:
+          type: string
+          description: 'Formatted sum of all succeeded payments, e.g. "$0".'
+        nextInvoiceDate:
+          type: string
+          format: date-time
+          description: ISO date of the next expected invoice.
+    RestaurantDetail:
+      allOf:
+        - $ref: "#/components/schemas/Restaurant"
+        - type: object
+          properties:
+            mrr:
+              type: string
+              description: Monthly recurring revenue, e.g. "$79". Yearly plans divided by 12.
+            ordersPerDay:
+              type: integer
+              description: Count of orders placed today (UTC).
+            tables:
+              type: integer
+              description: Count of dining tables.
+            menuItemsCount:
+              type: integer
+              description: Count of menu items.
+            membersCount:
+              type: integer
+              description: Count of staff members.
+            subscription:
+              nullable: true
+              allOf:
+                - $ref: "#/components/schemas/RestaurantSubscriptionSummary"
+            activity:
+              type: array
+              description: Five most recent activity log entries.
+              items:
+                $ref: "#/components/schemas/ActivityLog"
+    RestaurantListItem:
+      allOf:
+        - $ref: "#/components/schemas/Restaurant"
+        - type: object
+          properties:
+            planType:
+              type: string
+              nullable: true
+              description: Name of the assigned subscription plan; null if no plan.
+            mrr:
+              type: string
+              description: 'Monthly recurring revenue, e.g. "$79". "$0" if no plan.'
+            ordersPerDay:
+              type: integer
+              description: Count of orders placed today (UTC).
+    RestaurantStatusCounts:
+      type: object
+      properties:
+        active:
+          type: integer
+        trial:
+          type: integer
+        suspended:
+          type: integer
+        pastDue:
+          type: integer
+        total:
+          type: integer
+    RestaurantListResponse:
+      type: object
+      properties:
+        restaurants:
+          type: array
+          items:
+            $ref: "#/components/schemas/RestaurantListItem"
+        counts:
+          $ref: "#/components/schemas/RestaurantStatusCounts"
+    ActivityLog:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        restaurantId:
+          type: string
+          format: uuid
+        actorUserId:
+          type: string
+          format: uuid
+          nullable: true
+        type:
+          type: string
+          enum: [login, order_placed, order_paid, menu_updated, member_added, subscription_changed, suspended, impersonated]
+        description:
+          type: string
+        metadata:
+          type: object
+          nullable: true
+          additionalProperties: true
+        createdAt:
+          type: string
+          format: date-time
+    CreateFeatureInput:
+      type: object
+      required: [key, name, category]
+      properties:
+        key:
+          $ref: "#/components/schemas/FeatureKey"
+        name:
+          type: string
+        category:
+          $ref: "#/components/schemas/FeatureCategory"
+        enabledForAll:
+          type: boolean
+          default: false
+          description: When true, the new feature is toggled on for all existing plans.
+    UpdateFeatureInput:
+      type: object
+      properties:
+        name:
+          type: string
+        category:
+          $ref: "#/components/schemas/FeatureCategory"
+
+    # --- features ---
