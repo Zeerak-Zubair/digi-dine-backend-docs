@@ -32,7 +32,7 @@ info:
 
     The per-endpoint schemas below describe the shape of `data`. The CSV export
     endpoint is the only non-JSON response and is not wrapped.
-  version: 1.3.0
+  version: 1.5.0
 servers:
   - url: https://xgyyialcmzsjrrbfpnxi.supabase.co/functions/v1
     description: dev development
@@ -52,6 +52,7 @@ tags:
   - name: restaurants
   - name: subscription-plans
   - name: features
+  - name: revenue
 
 paths:
   /hello-world:
@@ -380,6 +381,44 @@ paths:
                             example: true
         "401":
           $ref: "#/components/responses/Unauthorized"
+
+  # GET /auth/dashboard — super admin overview dashboard
+  /auth/dashboard:
+    get:
+      operationId: getAuthDashboard
+      summary: Super admin dashboard summary (super_admin only)
+      description: |
+        Returns aggregated restaurant growth, subscription metrics, platform MRR,
+        today's orders, plan distribution, recent signups, and a time-series
+        recurring revenue graph. All monetary values are pre-formatted strings.
+
+        The `period` filter controls the time window for `restaurantsJoinedInDuration`,
+        `platformMrrDifference`, and the `recurringRevenue` graph buckets.
+      tags: [auth]
+      parameters:
+        - name: period
+          in: query
+          description: Time filter for the dashboard. Defaults to `month`.
+          schema:
+            type: string
+            enum: [week, month, 6months, year]
+            default: month
+      responses:
+        "200":
+          description: Dashboard summary.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/AuthDashboard"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
   # ----------------------------------------------------------- restaurants ---
   /restaurants:
@@ -845,6 +884,33 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+
+  # ---------------------------------------------------------------- revenue ---
+  /revenue:
+    get:
+      operationId: getRevenueSummary
+      summary: Revenue summary for the super admin dashboard (super_admin only)
+      description: |
+        Aggregates MRR, ARR, ARPU, churn rate, per-plan revenue breakdown,
+        the last 10 failed payments, the last 10 recent transactions, and a
+        dummy next-payout object. All monetary values are pre-formatted strings.
+      tags: [revenue]
+      responses:
+        "200":
+          description: Revenue summary.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RevenueSummary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
 components:
   securitySchemes:
@@ -1476,3 +1542,166 @@ components:
           $ref: "#/components/schemas/FeatureCategory"
 
     # --- features ---
+
+    # --- revenue ---
+    RevenueByPlan:
+      type: object
+      properties:
+        totalRevenue:
+          type: string
+          description: 'Formatted total MRR across all plans, e.g. "$24,810".'
+        enterpriseRevenue:
+          type: string
+        proRevenue:
+          type: string
+        starterRevenue:
+          type: string
+    FailedPayment:
+      type: object
+      properties:
+        restaurantId:
+          type: string
+          format: uuid
+        restaurantName:
+          type: string
+        amount:
+          type: string
+          description: 'Formatted amount, e.g. "$79".'
+        reason:
+          type: string
+          description: 'Reason from the payment processor, e.g. "Card Declined".'
+    RecentTransaction:
+      type: object
+      properties:
+        restaurantId:
+          type: string
+          format: uuid
+        paymentId:
+          type: string
+          format: uuid
+        restaurantName:
+          type: string
+        amountPaid:
+          type: string
+          description: 'Formatted amount, e.g. "$199".'
+        status:
+          type: string
+          description: 'Human-readable status: Paid, Failed, Pending, or Refunded.'
+    NextPayout:
+      type: object
+      properties:
+        date:
+          type: string
+          format: date-time
+          description: ISO date of the 1st of next month.
+        amount:
+          type: string
+          description: Expected payout amount (current MRR).
+        status:
+          type: string
+          example: Scheduled
+    RevenueSummary:
+      type: object
+      properties:
+        mrr:
+          type: string
+          description: 'Monthly Recurring Revenue, e.g. "$24,810".'
+        arr:
+          type: string
+          description: 'Annual Recurring Revenue, e.g. "$297.7k".'
+        arpu:
+          type: string
+          description: 'Average Revenue Per User, e.g. "$207".'
+        churn:
+          type: string
+          description: 'Churn rate, e.g. "1.8%".'
+        revenueByPlan:
+          $ref: "#/components/schemas/RevenueByPlan"
+        failedPayments:
+          type: array
+          items:
+            $ref: "#/components/schemas/FailedPayment"
+        recentTransactions:
+          type: array
+          items:
+            $ref: "#/components/schemas/RecentTransaction"
+        nextPayout:
+          $ref: "#/components/schemas/NextPayout"
+
+    # --- auth dashboard ---
+    PlanDistribution:
+      type: object
+      properties:
+        enterpriseCount:
+          type: integer
+        proCount:
+          type: integer
+        starterCount:
+          type: integer
+    RecentSignup:
+      type: object
+      properties:
+        restaurantId:
+          type: string
+          format: uuid
+        restaurantName:
+          type: string
+        city:
+          type: string
+        status:
+          $ref: "#/components/schemas/RestaurantStatus"
+        dateJoined:
+          type: string
+          format: date-time
+        planType:
+          type: string
+          nullable: true
+    RecurringRevenuePoint:
+      type: object
+      properties:
+        date:
+          type: string
+          format: date
+          description: ISO date (YYYY-MM-DD) of the bucket boundary.
+        mrr:
+          type: string
+          description: 'Cumulative MRR at this point, e.g. "$24,810".'
+    AuthDashboard:
+      type: object
+      properties:
+        totalRestaurants:
+          type: integer
+        restaurantsJoinedInDuration:
+          type: integer
+          description: Restaurants that joined within the selected period.
+        activeSubscriptions:
+          type: integer
+          description: Restaurants with status active or trial.
+        totalSubscriptions:
+          type: integer
+          description: Restaurants that have a subscription plan assigned.
+        activeSubscriptionsPercentage:
+          type: string
+          description: 'activeSubscriptions / totalSubscriptions as a percentage, e.g. "87.5%".'
+        platformMrr:
+          type: string
+          description: 'Total platform MRR, e.g. "$24,810".'
+        platformMrrDifference:
+          type: string
+          description: 'MRR added by restaurants that joined in the selected period, e.g. "+$1,580".'
+        totalOrdersMadeToday:
+          type: integer
+          description: Order count across all tenants for today (UTC).
+        planDistribution:
+          $ref: "#/components/schemas/PlanDistribution"
+        recentSignups:
+          type: array
+          description: Last 10 restaurants ordered by join date descending.
+          items:
+            $ref: "#/components/schemas/RecentSignup"
+        recurringRevenue:
+          type: array
+          description: Time-series MRR graph data. Bucket count and granularity depend on the period.
+          items:
+            $ref: "#/components/schemas/RecurringRevenuePoint"
+
