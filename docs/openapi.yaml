@@ -584,6 +584,28 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /restaurants/{id}/reinstate:
+    parameters:
+      - $ref: "#/components/parameters/IdParam"
+    post:
+      operationId: reinstateRestaurant
+      summary: Reinstate a suspended restaurant
+      tags: [restaurants]
+      responses:
+        "200":
+          description: Reinstated restaurant.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Restaurant"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   # ---------------------------------------------------- subscription-plans ---
   /subscription-plans:
     get:
