@@ -44,7 +44,7 @@ servers:
         description: Your Supabase project reference ID
 
 security:
-  - bearerAuth: []
+  - bearerAuth: [ ]
 
 tags:
   - name: hello-world
@@ -62,7 +62,7 @@ paths:
       description: A simple edge function that responds with the text "Hello World".
       tags:
         - hello-world
-      security: []
+      security: [ ]
       responses:
         "200":
           description: Successful response
@@ -93,12 +93,12 @@ paths:
 
         Accounts without 2FA get their AAL2 session directly from step 1. A
         one-shot `{ email, password, twoFactorCode }` call is also accepted.
-      tags: [auth]
+      tags: [ auth ]
       # Auth is optional here: step 1 needs none, step 2 sends the bearer token
       # from step 1. Listing bearerAuth lets Swagger UI attach the token when set.
       security:
-        - {}
-        - bearerAuth: []
+        - { }
+        - bearerAuth: [ ]
       requestBody:
         required: true
         content:
@@ -144,15 +144,15 @@ paths:
         Exchanges a valid refresh token for a new session (a fresh access token
         and refresh token). Lets clients stay signed in once the access token
         expires without re-entering credentials.
-      tags: [auth]
-      security: []
+      tags: [ auth ]
+      security: [ ]
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [refreshToken]
+              required: [ refreshToken ]
               properties:
                 refreshToken:
                   type: string
@@ -179,6 +179,28 @@ paths:
           $ref: "#/components/responses/ValidationError"
 
   /auth/admins:
+    get:
+      operationId: listAdmins
+      summary: List all super admins with their access lists (view_admins required)
+      tags: [ auth ]
+      responses:
+        "200":
+          description: List of super admins.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/AdminListItem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
     post:
       operationId: inviteAdmin
       summary: Invite another admin by email (super_admin only)
@@ -187,7 +209,7 @@ paths:
         user to `super_admin`. The invitee sets their own password by following
         the link in the email — no account password is created here. The caller
         must already hold the `super_admin` role.
-      tags: [auth]
+      tags: [ auth ]
       requestBody:
         required: true
         content:
@@ -213,6 +235,104 @@ paths:
         "422":
           $ref: "#/components/responses/ValidationError"
 
+  /auth/admins/access-roles:
+    get:
+      operationId: getAdminAccessRoles
+      summary: Get the calling admin's feature access list (super_admin only)
+      description: |
+        Returns the list of `AdminFeature` values the authenticated super admin
+        has been granted. Scoped to the caller — each admin sees only their own
+        row in `admin_features_access`.
+      tags: [ auth ]
+      responses:
+        "200":
+          description: The caller's feature access list.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/AdminFeature"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /auth/admins/roles:
+    get:
+      operationId: getAllAdminRoles
+      summary: List all available AdminFeature enum values (super_admin only)
+      tags: [ auth ]
+      responses:
+        "200":
+          description: All feature values.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/AdminFeature"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /auth/admins/{id}/roles:
+    parameters:
+      - $ref: "#/components/parameters/IdParam"
+    patch:
+      operationId: updateAdminRoles
+      summary: Replace an admin's feature access list (edit_admins_access required)
+      tags: [ auth ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ accessList ]
+              properties:
+                accessList:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/AdminFeature"
+      responses:
+        "200":
+          description: Updated access list.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          adminId:
+                            type: string
+                            format: uuid
+                          accessList:
+                            type: array
+                            items:
+                              $ref: "#/components/schemas/AdminFeature"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /auth/2fa/enroll:
     post:
       operationId: enrollTwoFactor
@@ -226,7 +346,7 @@ paths:
         enabled, it is turned off until the new factor is verified — and a
         password-only (AAL1) session must step up to AAL2 before it can
         re-enroll.
-      tags: [auth]
+      tags: [ auth ]
       requestBody:
         required: false
         content:
@@ -266,14 +386,14 @@ paths:
         authenticator app) or, as an enrollment convenience, `secret` (the
         value returned by `/auth/2fa/enroll`) from which the current code is
         derived server-side.
-      tags: [auth]
+      tags: [ auth ]
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [factorId]
+              required: [ factorId ]
               properties:
                 factorId:
                   type: string
@@ -309,7 +429,7 @@ paths:
     get:
       operationId: listTwoFactors
       summary: List the caller's MFA factors
-      tags: [auth]
+      tags: [ auth ]
       responses:
         "200":
           description: The caller's enrolled factors.
@@ -330,7 +450,7 @@ paths:
       operationId: disableTwoFactor
       summary: Disable 2FA
       description: Unenrolls the given TOTP factor, or the only enrolled one if omitted.
-      tags: [auth]
+      tags: [ auth ]
       parameters:
         - name: factorId
           in: query
@@ -362,7 +482,7 @@ paths:
     post:
       operationId: logout
       summary: End the current session
-      tags: [auth]
+      tags: [ auth ]
       responses:
         "200":
           description: Signed out. `message` is "User successfully logged out".
@@ -394,14 +514,14 @@ paths:
 
         The `period` filter controls the time window for `restaurantsJoinedInDuration`,
         `platformMrrDifference`, and the `recurringRevenue` graph buckets.
-      tags: [auth]
+      tags: [ auth ]
       parameters:
         - name: period
           in: query
           description: Time filter for the dashboard. Defaults to `month`.
           schema:
             type: string
-            enum: [week, month, 6months, year]
+            enum: [ week, month, 6months, year ]
             default: month
       responses:
         "200":
@@ -425,7 +545,7 @@ paths:
     get:
       operationId: listRestaurants
       summary: List restaurants
-      tags: [restaurants]
+      tags: [ restaurants ]
       parameters:
         - name: status
           in: query
@@ -473,7 +593,7 @@ paths:
         emails them an invitation to set a password (unless
         `sendInvitationEmail` is false), then creates the restaurant owned by
         that account on the chosen plan. `subscription_id` is set to `planId`.
-      tags: [restaurants]
+      tags: [ restaurants ]
       requestBody:
         required: true
         content:
@@ -501,7 +621,7 @@ paths:
     get:
       operationId: exportRestaurants
       summary: Export restaurants as CSV
-      tags: [restaurants]
+      tags: [ restaurants ]
       responses:
         "200":
           description: CSV export.
@@ -519,7 +639,7 @@ paths:
       operationId: getRestaurant
       summary: Get a restaurant by ID (enriched detail view)
       description: Returns the full RestaurantDetail including MRR, live counts, subscription summary, and last 5 activity log entries.
-      tags: [restaurants]
+      tags: [ restaurants ]
       responses:
         "200":
           description: Enriched restaurant detail.
@@ -538,7 +658,7 @@ paths:
       operationId: updateRestaurant
       summary: Update a restaurant (partial)
       description: "Also used to resume a suspended restaurant via `status: active`."
-      tags: [restaurants]
+      tags: [ restaurants ]
       requestBody:
         required: true
         content:
@@ -568,7 +688,7 @@ paths:
     post:
       operationId: suspendRestaurant
       summary: Suspend a restaurant
-      tags: [restaurants]
+      tags: [ restaurants ]
       responses:
         "200":
           description: Suspended restaurant.
@@ -590,7 +710,7 @@ paths:
     post:
       operationId: reinstateRestaurant
       summary: Reinstate a suspended restaurant
-      tags: [restaurants]
+      tags: [ restaurants ]
       responses:
         "200":
           description: Reinstated restaurant.
@@ -606,12 +726,38 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  # --------------------------------------------------------------- currencies ---
+  /currencies:
+    get:
+      operationId: listCurrencies
+      summary: List all currencies (super_admin only)
+      description: Returns all 169 supported currencies ordered by code.
+      tags: [currencies]
+      responses:
+        "200":
+          description: Full currency list.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Currency"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
   # ---------------------------------------------------- subscription-plans ---
   /subscription-plans:
     get:
       operationId: listSubscriptionPlans
       summary: List subscription plans
-      tags: [subscription-plans]
+      tags: [ subscription-plans ]
       parameters:
         - name: activeOnly
           in: query
@@ -641,7 +787,7 @@ paths:
         optional `logo` image file. When a logo is sent it is uploaded to the
         media-assets storage bucket, recorded in media_assets, and linked via the
         plan's logoId.
-      tags: [subscription-plans]
+      tags: [ subscription-plans ]
       requestBody:
         required: true
         content:
@@ -672,7 +818,7 @@ paths:
     get:
       operationId: getSubscriptionPlan
       summary: Get a subscription plan by ID
-      tags: [subscription-plans]
+      tags: [ subscription-plans ]
       responses:
         "200":
           description: The plan.
@@ -690,7 +836,7 @@ paths:
     put:
       operationId: replaceSubscriptionPlan
       summary: Update a subscription plan
-      tags: [subscription-plans]
+      tags: [ subscription-plans ]
       requestBody:
         required: true
         content:
@@ -714,7 +860,7 @@ paths:
     patch:
       operationId: updateSubscriptionPlan
       summary: Update a subscription plan (partial)
-      tags: [subscription-plans]
+      tags: [ subscription-plans ]
       requestBody:
         required: true
         content:
@@ -742,7 +888,7 @@ paths:
     get:
       operationId: listPlanFeatures
       summary: List a plan's features with their enabled toggle
-      tags: [subscription-plans]
+      tags: [ subscription-plans ]
       responses:
         "200":
           description: Features linked to the plan.
@@ -765,7 +911,7 @@ paths:
       description: |
         Upserts each `(plan_id, feature_id)` link, flipping its `enabled` flag.
         Returns the plan's full feature list afterwards.
-      tags: [subscription-plans]
+      tags: [ subscription-plans ]
       requestBody:
         required: true
         content:
@@ -798,7 +944,7 @@ paths:
     get:
       operationId: listFeatures
       summary: List all features in the catalog
-      tags: [features]
+      tags: [ features ]
       responses:
         "200":
           description: Feature catalog.
@@ -819,7 +965,7 @@ paths:
       operationId: createFeature
       summary: Create a feature and auto-link it to all plans (super_admin only)
       description: Creating a feature automatically links it to every existing subscription plan with the provided `enabledForAll` toggle.
-      tags: [features]
+      tags: [ features ]
       requestBody:
         required: true
         content:
@@ -849,7 +995,7 @@ paths:
     get:
       operationId: getFeature
       summary: Get a feature by ID
-      tags: [features]
+      tags: [ features ]
       responses:
         "200":
           description: The feature.
@@ -867,7 +1013,7 @@ paths:
     patch:
       operationId: updateFeature
       summary: Update a feature (partial, super_admin only)
-      tags: [features]
+      tags: [ features ]
       requestBody:
         required: true
         content:
@@ -894,7 +1040,7 @@ paths:
       operationId: deleteFeature
       summary: Delete a feature (super_admin only)
       description: Cascades to all subscription_plan_features links.
-      tags: [features]
+      tags: [ features ]
       responses:
         "200":
           description: Feature deleted.
@@ -916,7 +1062,7 @@ paths:
         Aggregates MRR, ARR, ARPU, churn rate, per-plan revenue breakdown,
         the last 10 failed payments, the last 10 recent transactions, and a
         dummy next-payout object. All monetary values are pre-formatted strings.
-      tags: [revenue]
+      tags: [ revenue ]
       responses:
         "200":
           description: Revenue summary.
@@ -988,7 +1134,7 @@ components:
     # describe the `data` member; compose with `allOf` to override its type.
     ResponseEnvelope:
       type: object
-      required: [status, data, message]
+      required: [ status, data, message ]
       properties:
         status:
           type: integer
@@ -1001,6 +1147,42 @@ components:
           type: string
           description: Human-readable note; empty on success unless stated.
           example: ""
+    Currency:
+      type: object
+      required: [ code, name, symbol, emoji ]
+      properties:
+        code:
+          type: string
+          description: ISO 4217-style currency code (e.g. "USD").
+          example: USD
+        name:
+          type: string
+          description: Full currency name.
+          example: US Dollar
+        symbol:
+          type: string
+          description: Currency symbol (e.g. "$"). May be empty.
+          example: $
+        emoji:
+          type: string
+          description: Emoji for major currencies; falls back to the code string.
+          example: 💵
+    AdminFeature:
+      type: string
+      enum:
+        - view_dashboard
+        - view_restaurants
+        - onboard_restaurant
+        - export_restaurants
+        - view_subscription_plans
+        - edit_subscription_plans
+        - view_subscription_plan_features
+        - edit_subscription_plan_features
+        - view_revenue
+        - export_revenue
+        - view_admins
+        - edit_admins_access
+        - invite_members
     Error:
       allOf:
         - $ref: "#/components/schemas/ResponseEnvelope"
@@ -1017,13 +1199,13 @@ components:
     # --- enums ---
     RestaurantStatus:
       type: string
-      enum: [active, trial, suspended, past_due]
+      enum: [ active, trial, suspended, past_due ]
     BillingCycle:
       type: string
-      enum: [monthly, yearly]
+      enum: [ monthly, yearly ]
     FeatureCategory:
       type: string
-      enum: [ordering, payments, insights, scale_support]
+      enum: [ ordering, payments, insights, scale_support ]
     FeatureKey:
       type: string
       enum:
@@ -1039,15 +1221,15 @@ components:
         - multi_location
     UserRole:
       type: string
-      enum: [super_admin, restaurant_owner, restaurant_member]
+      enum: [ super_admin, restaurant_owner, restaurant_member ]
     MediaAssetType:
       type: string
-      enum: [profile_picture, avatar, logo, banner, cover]
+      enum: [ profile_picture, avatar, logo, banner, cover ]
 
     # --- auth ---
     LoginCredentials:
       type: object
-      required: [email, password]
+      required: [ email, password ]
       properties:
         email:
           type: string
@@ -1063,7 +1245,7 @@ components:
             (see TwoFactorStepUp).
     TwoFactorStepUp:
       type: object
-      required: [twoFactorCode]
+      required: [ twoFactorCode ]
       properties:
         twoFactorCode:
           type: string
@@ -1091,9 +1273,35 @@ components:
           type: boolean
         factorId:
           type: string
+        accessList:
+          type: array
+          description: Feature access list — only present for super_admin users.
+          items:
+            $ref: "#/components/schemas/AdminFeature"
+    AdminListItem:
+      type: object
+      required: [ id, email, fullName, twoFactorEnabled, createdAt, accessList ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+        fullName:
+          type: string
+          nullable: true
+        twoFactorEnabled:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        accessList:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminFeature"
     RefreshResult:
       type: object
-      required: [token, refreshToken, expiresIn, user]
+      required: [ token, refreshToken, expiresIn, user ]
       properties:
         token:
           type: string
@@ -1123,7 +1331,7 @@ components:
           $ref: "#/components/schemas/UserRole"
     InviteAdminInput:
       type: object
-      required: [email]
+      required: [ email ]
       properties:
         email:
           type: string
@@ -1166,7 +1374,7 @@ components:
           example: totp
         status:
           type: string
-          enum: [verified, unverified]
+          enum: [ verified, unverified ]
         createdAt:
           type: string
           format: date-time
@@ -1226,7 +1434,7 @@ components:
           format: date-time
     CreateRestaurantInput:
       type: object
-      required: [restaurantName, ownerEmail, ownerName, planId]
+      required: [ restaurantName, ownerEmail, ownerName, planId ]
       properties:
         restaurantName:
           type: string
@@ -1338,7 +1546,7 @@ components:
             $ref: "#/components/schemas/PlanFeature"
     CreatePlanInput:
       type: object
-      required: [name, price, currency, billingCycle]
+      required: [ name, price, currency, billingCycle ]
       properties:
         name:
           type: string
@@ -1360,7 +1568,7 @@ components:
       description: >
         Multipart form variant of CreatePlanInput. Scalar fields arrive as form
         strings; the optional `logo` is the image file persisted to storage.
-      required: [name, price, currency, billingCycle]
+      required: [ name, price, currency, billingCycle ]
       properties:
         name:
           type: string
@@ -1422,10 +1630,10 @@ components:
           properties:
             enabled:
               type: boolean
-          required: [enabled]
+          required: [ enabled ]
     PlanFeatureToggle:
       type: object
-      required: [featureId, enabled]
+      required: [ featureId, enabled ]
       properties:
         featureId:
           type: string
@@ -1531,7 +1739,7 @@ components:
           nullable: true
         type:
           type: string
-          enum: [login, order_placed, order_paid, menu_updated, member_added, subscription_changed, suspended, impersonated]
+          enum: [ login, order_placed, order_paid, menu_updated, member_added, subscription_changed, suspended, impersonated ]
         description:
           type: string
         metadata:
@@ -1543,7 +1751,7 @@ components:
           format: date-time
     CreateFeatureInput:
       type: object
-      required: [key, name, category]
+      required: [ key, name, category ]
       properties:
         key:
           $ref: "#/components/schemas/FeatureKey"
