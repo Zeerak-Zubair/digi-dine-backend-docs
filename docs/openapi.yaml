@@ -32,7 +32,23 @@ info:
 
     The per-endpoint schemas below describe the shape of `data`. The CSV export
     endpoint is the only non-JSON response and is not wrapped.
-  version: 1.5.0
+
+    ## Live orders (WebSocket)
+
+    Real-time order tracking is served outside this REST document by a WebSocket
+    function at `/functions/v1/live-orders`. Connect with the restaurant user's
+    access token as a query param (browsers cannot set an Authorization header
+    on a WebSocket):
+
+    ```
+    wss://<project>.supabase.co/functions/v1/live-orders?apikey=<ANON_KEY>&access_token=<JWT>
+    ```
+
+    The server sends a `{ "type": "snapshot", "orders": [...] }` frame on
+    connect, then a `{ "type": "change", "event": "INSERT|UPDATE|DELETE", ... }`
+    frame per live change to that restaurant's orders. `Order` frames use the
+    same schema as the REST endpoints.
+  version: 1.6.0
 servers:
   - url: https://xgyyialcmzsjrrbfpnxi.supabase.co/functions/v1
     description: dev development
@@ -59,6 +75,8 @@ tags:
   - name: members
   - name: subscription
   - name: analytics
+  - name: orders
+  - name: restaurants-setup
 
 paths:
   /hello-world:
@@ -766,7 +784,7 @@ paths:
         Restaurant Setup screen. The target restaurant is resolved from the
         caller: a restaurant owner/member gets their own restaurant; a
         super_admin must pass `restaurantId`.
-      tags: [ restaurants ]
+      tags: [ restaurants-setup ]
       parameters:
         - $ref: "#/components/parameters/RestaurantIdQuery"
       responses:
@@ -793,7 +811,7 @@ paths:
         Accepts either `application/json` or `multipart/form-data`; with
         multipart you may include a `logo` file part, which is uploaded and set
         as the restaurant's logo. All fields optional; at least one required.
-      tags: [ restaurants ]
+      tags: [ restaurants-setup ]
       requestBody:
         required: true
         content:
@@ -1779,6 +1797,9 @@ paths:
     get:
       operationId: listMembers
       summary: Get all restaurant members
+      description: |
+        Includes the restaurant owner (as an `owner`-role member) alongside
+        invited managers and staff. Ordered owner → manager → staff.
       tags: [ members ]
       parameters:
         - $ref: "#/components/parameters/RestaurantIdQuery"
@@ -1986,6 +2007,210 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+
+  # ---------------------------------------------------------------------------
+  # Orders: multi-item orders with a status timeline and embedded payment.
+  # Restaurant resolved from the caller; super_admin passes `restaurantId`.
+  # Live tracking of these orders is served over a WebSocket by a separate
+  # function — see the `live-orders` note in the API description.
+  # ---------------------------------------------------------------------------
+  /orders:
+    post:
+      operationId: placeOrder
+      summary: Place an order
+      description: |
+        Creates an order from menu-item ids (+ optional modifier-option ids).
+        Item names/prices are looked up and snapshotted; the line and order
+        totals are computed server-side.
+      tags: [ orders ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlaceOrderInput"
+      responses:
+        "201":
+          description: Order placed.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Order"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    get:
+      operationId: listOrders
+      summary: List orders
+      tags: [ orders ]
+      parameters:
+        - $ref: "#/components/parameters/RestaurantIdQuery"
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/OrderStatus"
+        - name: tableId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Orders, newest first.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Order"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /orders/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdParam"
+    get:
+      operationId: getOrder
+      summary: Get order details
+      tags: [ orders ]
+      responses:
+        "200":
+          description: The order.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Order"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateOrder
+      summary: Edit an order (status, items, note, table, payment)
+      description: |
+        Partial update. Changing `status` appends an entry to the timeline (and
+        records prep time the first time it reaches `ready`). Sending `items`
+        replaces the lines and recomputes the total. `payment` is merged into
+        the existing payment record.
+      tags: [ orders ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOrderInput"
+      responses:
+        "200":
+          description: The updated order.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Order"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    delete:
+      operationId: deleteOrder
+      summary: Delete an order
+      tags: [ orders ]
+      responses:
+        "200":
+          description: Order deleted.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          id:
+                            type: string
+                            format: uuid
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /orders/{id}/timeline:
+    parameters:
+      - $ref: "#/components/parameters/IdParam"
+    get:
+      operationId: getOrderTimeline
+      summary: Get an order's status timeline
+      tags: [ orders ]
+      responses:
+        "200":
+          description: The order's status history.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/OrderTimelineEntry"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /orders/{id}/payment:
+    parameters:
+      - $ref: "#/components/parameters/IdParam"
+    get:
+      operationId: getOrderPayment
+      summary: Get an order's payment status
+      tags: [ orders ]
+      responses:
+        "200":
+          description: The order's payment record.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/OrderPayment"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
 components:
   securitySchemes:
@@ -2329,16 +2554,7 @@ components:
           example: "#FF5733"
         city:
           type: string
-        addressLine1:
-          type: string
-          nullable: true
-        addressLine2:
-          type: string
-          nullable: true
-        state:
-          type: string
-          nullable: true
-        postalCode:
+        address:
           type: string
           nullable: true
         country:
@@ -2406,16 +2622,7 @@ components:
           example: "#FF5733"
         city:
           type: string
-        addressLine1:
-          type: string
-          nullable: true
-        addressLine2:
-          type: string
-          nullable: true
-        state:
-          type: string
-          nullable: true
-        postalCode:
+        address:
           type: string
           nullable: true
         country:
@@ -3562,4 +3769,188 @@ components:
               orders:
                 type: integer
                 description: Number of paid orders that included this item.
+
+    # -- Orders -------------------------------------------------------------
+    OrderStatus:
+      type: string
+      enum: [ placed, preparing, ready, served, completed, cancelled ]
+
+    OrderPaymentStatus:
+      type: string
+      enum: [ unpaid, pending, paid, failed, refunded ]
+
+    OrderItemModifier:
+      type: object
+      required: [ name, price ]
+      properties:
+        name:
+          type: string
+        price:
+          type: integer
+          description: Surcharge in the smallest currency unit.
+        optionId:
+          type: string
+          format: uuid
+
+    OrderItem:
+      type: object
+      required: [ menuItemId, name, unitPrice, quantity, modifiers, lineTotal ]
+      properties:
+        menuItemId:
+          type: string
+          format: uuid
+        name:
+          type: string
+          description: Snapshot of the item name at order time.
+        unitPrice:
+          type: integer
+          description: Base price at order time, smallest currency unit.
+        quantity:
+          type: integer
+        modifiers:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrderItemModifier"
+        note:
+          type: string
+        lineTotal:
+          type: integer
+          description: (unitPrice + sum of modifier prices) * quantity.
+
+    OrderTimelineEntry:
+      type: object
+      required: [ status, at ]
+      properties:
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+        at:
+          type: string
+          format: date-time
+        note:
+          type: string
+
+    OrderPayment:
+      type: object
+      required: [ status ]
+      properties:
+        status:
+          $ref: "#/components/schemas/OrderPaymentStatus"
+        method:
+          type: string
+        amount:
+          type: integer
+          description: Smallest currency unit.
+        transactionId:
+          type: string
+        paidAt:
+          type: string
+          format: date-time
+
+    Order:
+      type: object
+      required: [ id, restaurantId, tableId, items, timeline, note, payment, status, total, currency, createdAt, updatedAt ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        restaurantId:
+          type: string
+          format: uuid
+        tableId:
+          type: string
+          format: uuid
+          nullable: true
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrderItem"
+        timeline:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrderTimelineEntry"
+        note:
+          type: string
+          nullable: true
+        payment:
+          $ref: "#/components/schemas/OrderPayment"
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+        total:
+          type: integer
+          description: Sum of line totals, smallest currency unit.
+        currency:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    OrderItemInput:
+      type: object
+      required: [ menuItemId ]
+      properties:
+        menuItemId:
+          type: string
+          format: uuid
+        quantity:
+          type: integer
+          minimum: 1
+          default: 1
+        modifierOptionIds:
+          type: array
+          description: restaurant_modifier_options ids selected for this line.
+          items:
+            type: string
+            format: uuid
+        note:
+          type: string
+
+    PlaceOrderInput:
+      type: object
+      required: [ items ]
+      properties:
+        restaurantId:
+          type: string
+          format: uuid
+          description: Required only for a super_admin.
+        tableId:
+          type: string
+          format: uuid
+          nullable: true
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/OrderItemInput"
+        note:
+          type: string
+        payment:
+          $ref: "#/components/schemas/OrderPayment"
+
+    UpdateOrderInput:
+      type: object
+      description: All fields optional; at least one must be present.
+      properties:
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+        statusNote:
+          type: string
+          description: Optional note recorded on the status-change timeline entry.
+        items:
+          type: array
+          description: When present, replaces the order's line items.
+          items:
+            $ref: "#/components/schemas/OrderItemInput"
+        note:
+          type: string
+        tableId:
+          type: string
+          format: uuid
+          nullable: true
+        payment:
+          description: Merged into the existing payment record.
+          allOf:
+            - $ref: "#/components/schemas/OrderPayment"
 

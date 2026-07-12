@@ -1,0 +1,117 @@
+================================================================================
+ LIVE ORDERS TEST — Restaurant "Kim Mun"
+ Open the WebSocket, then drive orders over HTTP and watch the frames arrive.
+================================================================================
+Base:  {SUPABASE_URL}/functions/v1
+Auth:  Authorization: Bearer <JWT>   (owner/member token from /auth/login)
+Placeholders to fill in:
+  <ANON_KEY>          project anon key (Dashboard > Settings > API, or `supabase status`)
+  <JWT>               a restaurant user's access_token (from /auth/login)
+  <MENU_ITEM_ID: ...> ids from the menu test (POST /restaurants/menu/items responses)
+  <MODIFIER_OPTION_ID: ...>  option ids (GET /restaurants/menu/modifier-groups)
+  <TABLE_ID>          a table id (GET /restaurants/tables) — optional
+  <ORDER_ID>          id returned by STEP 2
+
+Caller resolution:
+  * Owner/member token -> restaurant auto-resolved (bodies below are ready).
+  * super_admin token  -> add "restaurantId": "<KIM_MUN_RESTAURANT_ID>" to POST
+    bodies, and "&restaurantId=<KIM_MUN_RESTAURANT_ID>" to the WS URL + "?restaurantId="
+    to the GET requests.
+Money is in cents (1550 = $15.50).
+
+
+================================================================================
+ STEP 1 — Open the socket (leave this running in its own terminal)
+================================================================================
+# using websocat:
+websocat "wss://xgyyialcmzsjrrbfpnxi.supabase.co/functions/v1/live-orders?apikey=<ANON_KEY>&access_token=<JWT>"
+
+# or wscat:
+wscat -c "wss://xgyyialcmzsjrrbfpnxi.supabase.co/functions/v1/live-orders?apikey=<ANON_KEY>&access_token=<JWT>"
+
+# or from a browser console:
+#   const ws = new WebSocket("wss://xgyyialcmzsjrrbfpnxi.supabase.co/functions/v1/live-orders?apikey=<ANON_KEY>&access_token=<JWT>");
+#   ws.onmessage = (e) => console.log(JSON.parse(e.data));
+
+Expected immediately:
+  {"type":"snapshot","orders":[ ... ]}
+
+Then every step below that changes an order should push a frame:
+  {"type":"change","event":"INSERT|UPDATE|DELETE","order":{...},"id":"..."}
+
+
+================================================================================
+ STEP 2 — Place an order        POST /orders        -> INSERT frame
+================================================================================
+{
+  "tableId": "<TABLE_ID>",
+  "note": "Booth 4 — birthday",
+  "items": [
+    {
+      "menuItemId": "<MENU_ITEM_ID: Kung Pao Chicken>",
+      "quantity": 2,
+      "modifierOptionIds": [ "<MODIFIER_OPTION_ID: Extra Hot>" ],
+      "note": "no peanuts"
+    },
+    {
+      "menuItemId": "<MENU_ITEM_ID: Har Gow (Shrimp Dumplings)>",
+      "quantity": 1
+    }
+  ]
+}
+
+(Copy the "id" from the response into <ORDER_ID> for the steps below.)
+(tableId is optional — drop the line for a takeaway order.)
+
+
+================================================================================
+ STEP 3 — Read the order (no request body)
+================================================================================
+GET /orders/<ORDER_ID>
+GET /orders/<ORDER_ID>/timeline
+GET /orders/<ORDER_ID>/payment
+GET /orders?status=placed
+
+
+================================================================================
+ STEP 4 — Advance the status    PATCH /orders/<ORDER_ID>
+          (send one at a time; each pushes an UPDATE frame + appends timeline)
+================================================================================
+{ "status": "preparing" }
+
+{ "status": "ready", "statusNote": "at the pass" }      // records prep_time_seconds
+
+{ "status": "served" }
+
+{ "status": "completed" }
+
+
+================================================================================
+ STEP 5 — Mark it paid          PATCH /orders/<ORDER_ID>  -> UPDATE frame
+================================================================================
+{
+  "payment": {
+    "status": "paid",
+    "method": "card",
+    "amount": 3160,
+    "transactionId": "sim_txn_0001"
+  }
+}
+
+
+================================================================================
+ STEP 6 — (optional) Edit the items   PATCH /orders/<ORDER_ID>
+          (replaces the line items and recomputes total) -> UPDATE frame
+================================================================================
+{
+  "items": [
+    { "menuItemId": "<MENU_ITEM_ID: Dan Dan Noodles>", "quantity": 1 }
+  ],
+  "note": "changed mind"
+}
+
+
+================================================================================
+ STEP 7 — Delete the order       DELETE /orders/<ORDER_ID>  -> DELETE frame
+================================================================================
+(no request body)
