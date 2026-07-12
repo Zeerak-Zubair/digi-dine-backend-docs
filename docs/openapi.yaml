@@ -53,6 +53,12 @@ tags:
   - name: subscription-plans
   - name: features
   - name: revenue
+  - name: menu
+  - name: tables
+  - name: settings
+  - name: members
+  - name: subscription
+  - name: analytics
 
 paths:
   /hello-world:
@@ -752,6 +758,77 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
 
+  /restaurants/setup:
+    get:
+      operationId: getRestaurantSetup
+      summary: Get the caller's restaurant branding + contact details
+      description: |
+        Restaurant Setup screen. The target restaurant is resolved from the
+        caller: a restaurant owner/member gets their own restaurant; a
+        super_admin must pass `restaurantId`.
+      tags: [ restaurants ]
+      parameters:
+        - $ref: "#/components/parameters/RestaurantIdQuery"
+      responses:
+        "200":
+          description: The restaurant.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Restaurant"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    patch:
+      operationId: updateRestaurantSetup
+      summary: Edit the restaurant's branding + contact details
+      description: |
+        Edits logo, tagline, brand colour (hex), phone, email and address.
+        Accepts either `application/json` or `multipart/form-data`; with
+        multipart you may include a `logo` file part, which is uploaded and set
+        as the restaurant's logo. All fields optional; at least one required.
+      tags: [ restaurants ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateRestaurantSetupInput"
+          multipart/form-data:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/UpdateRestaurantSetupInput"
+                - type: object
+                  properties:
+                    logo:
+                      type: string
+                      format: binary
+                      description: Optional logo image to upload.
+      responses:
+        "200":
+          description: The updated restaurant.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Restaurant"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
   /restaurants/{id}:
     parameters:
       - $ref: "#/components/parameters/IdParam"
@@ -1200,6 +1277,716 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
+  # ---------------------------------------------------------------------------
+  # Restaurant menu management: categories, menu items, and modifier groups.
+  #
+  # The target restaurant is resolved from the caller: a restaurant owner/member
+  # operates on their own restaurant automatically; a super_admin (who has none)
+  # must pass `restaurantId` (query for GET/list, body for POST). Access to every
+  # resource is enforced by RLS.
+  # ---------------------------------------------------------------------------
+  /restaurants/menu/categories:
+    post:
+      operationId: createCategory
+      summary: Create a menu category
+      tags: [ menu ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCategoryInput"
+      responses:
+        "201":
+          description: Category created.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Category"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    get:
+      operationId: listCategories
+      summary: List all menu categories
+      tags: [ menu ]
+      parameters:
+        - $ref: "#/components/parameters/RestaurantIdQuery"
+      responses:
+        "200":
+          description: Categories, ordered by display order.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Category"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /restaurants/menu/categories/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdParam"
+    get:
+      operationId: getCategory
+      summary: Get a menu category by ID
+      tags: [ menu ]
+      responses:
+        "200":
+          description: The category.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Category"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateCategory
+      summary: Edit a menu category
+      tags: [ menu ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCategoryInput"
+      responses:
+        "200":
+          description: The updated category.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Category"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /restaurants/menu/items:
+    post:
+      operationId: createMenuItem
+      summary: Create a menu item
+      description: |
+        Creates an item under a category. The item's restaurant is derived from
+        (and must match) the category's. Pass `modifierGroupIds` to attach
+        existing modifier groups.
+      tags: [ menu ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateMenuItemInput"
+      responses:
+        "201":
+          description: Menu item created.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/MenuItem"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    get:
+      operationId: listMenuItems
+      summary: List all menu items
+      tags: [ menu ]
+      parameters:
+        - $ref: "#/components/parameters/RestaurantIdQuery"
+        - name: categoryId
+          in: query
+          required: false
+          description: Restrict to a single category.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Menu items, ordered by display order.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/MenuItem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /restaurants/menu/items/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdParam"
+    get:
+      operationId: getMenuItem
+      summary: Get a menu item by ID (with its modifier groups)
+      tags: [ menu ]
+      responses:
+        "200":
+          description: The menu item, including its attached modifier groups.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/MenuItem"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateMenuItem
+      summary: Edit a menu item
+      description: |
+        Partial update. Setting `categoryId` moves the item between categories;
+        `modifierGroupIds`, when present, replaces the full set of attached
+        modifier groups. `inStock` and `featureOnHome` are mutable storefront
+        flags.
+      tags: [ menu ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateMenuItemInput"
+      responses:
+        "200":
+          description: The updated menu item.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/MenuItem"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /restaurants/menu/modifier-groups:
+    post:
+      operationId: createModifierGroup
+      summary: Add a modifier group (with its options)
+      tags: [ menu ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateModifierGroupInput"
+      responses:
+        "201":
+          description: Modifier group created.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/ModifierGroup"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    get:
+      operationId: listModifierGroups
+      summary: List all modifier groups (with their options)
+      tags: [ menu ]
+      parameters:
+        - $ref: "#/components/parameters/RestaurantIdQuery"
+      responses:
+        "200":
+          description: Modifier groups, ordered by display order.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/ModifierGroup"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /restaurants/menu/modifier-groups/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdParam"
+    get:
+      operationId: getModifierGroup
+      summary: Get a modifier group by ID (with its options)
+      tags: [ menu ]
+      responses:
+        "200":
+          description: The modifier group, including its options.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/ModifierGroup"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateModifierGroup
+      summary: Edit a modifier group
+      description: |
+        Partial update of the group. When `options` is present it replaces the
+        group's full set of options.
+      tags: [ menu ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateModifierGroupInput"
+      responses:
+        "200":
+          description: The updated modifier group.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/ModifierGroup"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  # ---------------------------------------------------------------------------
+  # Restaurant tables: add/edit, active-idle status, and a QR link per table.
+  # Restaurant resolved from the caller; super_admin passes `restaurantId`.
+  # ---------------------------------------------------------------------------
+  /restaurants/tables:
+    get:
+      operationId: listTables
+      summary: Get all restaurant tables
+      tags: [ tables ]
+      parameters:
+        - $ref: "#/components/parameters/RestaurantIdQuery"
+      responses:
+        "200":
+          description: Tables, ordered by table number.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Table"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: addTable
+      summary: Add a table
+      description: |
+        Adds a table. `tableNumber` is auto-assigned (next per restaurant) when
+        omitted. A unique QR slug is generated; the response's `qrUrl` is the
+        link the QR encodes, which the client renders to save/print.
+      tags: [ tables ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddTableInput"
+      responses:
+        "201":
+          description: Table added.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Table"
+        "409":
+          description: A table with that number already exists for the restaurant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /restaurants/tables/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdParam"
+    get:
+      operationId: getTable
+      summary: Get a table by ID (with its QR link)
+      tags: [ tables ]
+      responses:
+        "200":
+          description: The table.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Table"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateTable
+      summary: Edit a table (number, capacity, active/idle status)
+      tags: [ tables ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateTableInput"
+      responses:
+        "200":
+          description: The updated table.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Table"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: A table with that number already exists for the restaurant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  # ---------------------------------------------------------------------------
+  # Restaurant settings: payment flags + tax/currency config (1:1 per restaurant).
+  # Restaurant resolved from the caller; super_admin passes `restaurantId`.
+  # ---------------------------------------------------------------------------
+  /restaurants/settings:
+    get:
+      operationId: getRestaurantSettings
+      summary: Get the restaurant's settings
+      tags: [ settings ]
+      parameters:
+        - $ref: "#/components/parameters/RestaurantIdQuery"
+      responses:
+        "200":
+          description: The restaurant settings.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RestaurantSettings"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    patch:
+      operationId: updateRestaurantSettings
+      summary: Update payment flags and tax/currency config
+      tags: [ settings ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSettingsInput"
+      responses:
+        "200":
+          description: The updated settings.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RestaurantSettings"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  # ---------------------------------------------------------------------------
+  # Restaurant members: list, invite (Owner/Manager/Staff), and edit.
+  # ---------------------------------------------------------------------------
+  /restaurants/members:
+    get:
+      operationId: listMembers
+      summary: Get all restaurant members
+      tags: [ members ]
+      parameters:
+        - $ref: "#/components/parameters/RestaurantIdQuery"
+      responses:
+        "200":
+          description: Members, oldest first.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Member"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: inviteMember
+      summary: Invite a member (Owner, Manager, or Staff)
+      description: |
+        Creates a member and provisions (or links) a platform account so they
+        can log in. By default an invitation email is sent to set a password;
+        `sendInvitationEmail: false` creates the account silently. If the email
+        already maps to a platform user, that account is linked instead.
+      tags: [ members ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InviteMemberInput"
+      responses:
+        "201":
+          description: Member invited.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Member"
+        "409":
+          description: This email is already a member of the restaurant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /restaurants/members/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdParam"
+    patch:
+      operationId: editMember
+      summary: Edit a member (name, email, role)
+      tags: [ members ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EditMemberInput"
+      responses:
+        "200":
+          description: The updated member.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Member"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: This email is already a member of the restaurant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  # ---------------------------------------------------------------------------
+  # Subscription screen: the restaurant's current plan and its invoice history.
+  # Restaurant resolved from the caller; super_admin passes `restaurantId`.
+  # ---------------------------------------------------------------------------
+  /restaurants/subscription:
+    get:
+      operationId: getRestaurantSubscription
+      summary: Get the restaurant's current subscription
+      tags: [ subscription ]
+      parameters:
+        - $ref: "#/components/parameters/RestaurantIdQuery"
+      responses:
+        "200":
+          description: Current subscription and billing summary.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RestaurantSubscription"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /restaurants/subscription/invoices:
+    get:
+      operationId: listRestaurantInvoices
+      summary: Get the restaurant's invoices (subscription payments)
+      tags: [ subscription ]
+      parameters:
+        - $ref: "#/components/parameters/RestaurantIdQuery"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Invoices, newest first.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Invoice"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  # ---------------------------------------------------------------------------
+  # Analytics screen: aggregated metrics for the restaurant.
+  # Restaurant resolved from the caller; super_admin passes `restaurantId`.
+  # ---------------------------------------------------------------------------
+  /restaurants/analytics:
+    get:
+      operationId: getRestaurantAnalytics
+      summary: Get restaurant analytics
+      description: |
+        Today's orders and revenue, rolling average order value and prep time,
+        a per-day orders series, and the most popular items — all over a rolling
+        window (`days`, default 30). Money values are in the smallest currency
+        unit.
+      tags: [ analytics ]
+      parameters:
+        - $ref: "#/components/parameters/RestaurantIdQuery"
+        - name: days
+          in: query
+          required: false
+          description: Rolling window for the non-"today" metrics.
+          schema:
+            type: integer
+            default: 30
+        - name: limit
+          in: query
+          required: false
+          description: Max popular items to return.
+          schema:
+            type: integer
+            default: 10
+      responses:
+        "200":
+          description: Aggregated analytics.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RestaurantAnalytics"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1213,6 +2000,16 @@ components:
       name: id
       in: path
       required: true
+      schema:
+        type: string
+        format: uuid
+    RestaurantIdQuery:
+      name: restaurantId
+      in: query
+      required: false
+      description: |
+        Target restaurant. Optional for a restaurant owner/member (their own
+        restaurant is used); required for a super_admin.
       schema:
         type: string
         format: uuid
@@ -1517,8 +2314,36 @@ components:
         email:
           type: string
           format: email
+        phone:
+          type: string
+          nullable: true
+          description: Public contact phone number.
+        tagline:
+          type: string
+          nullable: true
+          description: Short marketing tagline shown on the restaurant profile.
+        brandColor:
+          type: string
+          nullable: true
+          description: Primary brand colour in hex format, e.g. "#FF5733".
+          example: "#FF5733"
         city:
           type: string
+        addressLine1:
+          type: string
+          nullable: true
+        addressLine2:
+          type: string
+          nullable: true
+        state:
+          type: string
+          nullable: true
+        postalCode:
+          type: string
+          nullable: true
+        country:
+          type: string
+          nullable: true
         status:
           $ref: "#/components/schemas/RestaurantStatus"
         subscriptionId:
@@ -1552,6 +2377,56 @@ components:
         updatedAt:
           type: string
           format: date-time
+    UpdateRestaurantSetupInput:
+      type: object
+      description: |
+        Restaurant Setup fields; all optional, at least one required. `logoId`
+        sets the logo from an existing media asset — or omit it and send a
+        `logo` file part via multipart/form-data instead.
+      properties:
+        restaurantId:
+          type: string
+          format: uuid
+          description: Target restaurant; required only for a super_admin.
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        phone:
+          type: string
+          nullable: true
+        tagline:
+          type: string
+          nullable: true
+        brandColor:
+          type: string
+          nullable: true
+          description: Hex colour, e.g. "#FF5733". Rejected (422) if malformed.
+          example: "#FF5733"
+        city:
+          type: string
+        addressLine1:
+          type: string
+          nullable: true
+        addressLine2:
+          type: string
+          nullable: true
+        state:
+          type: string
+          nullable: true
+        postalCode:
+          type: string
+          nullable: true
+        country:
+          type: string
+          nullable: true
+        logoId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Existing media asset id to use as the logo (null clears it).
+
     CreateRestaurantInput:
       type: object
       required: [ restaurantName, ownerEmail, ownerName, planId ]
@@ -2054,4 +2929,637 @@ components:
           description: Time-series MRR graph data. Bucket count and granularity depend on the period.
           items:
             $ref: "#/components/schemas/RecurringRevenuePoint"
+
+    # -- Menu management ----------------------------------------------------
+    Category:
+      type: object
+      required: [ id, restaurantId, name, displayOrder, isActive, createdAt, updatedAt ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        restaurantId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        displayOrder:
+          type: integer
+          description: Presentation order within the restaurant's menu (ascending).
+        isActive:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateCategoryInput:
+      type: object
+      required: [ name ]
+      properties:
+        restaurantId:
+          type: string
+          format: uuid
+          description: Required only for a super_admin.
+        name:
+          type: string
+        description:
+          type: string
+        displayOrder:
+          type: integer
+          default: 0
+        isActive:
+          type: boolean
+          default: true
+
+    UpdateCategoryInput:
+      type: object
+      description: All fields optional; at least one must be present.
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+          nullable: true
+        displayOrder:
+          type: integer
+        isActive:
+          type: boolean
+
+    MenuItem:
+      type: object
+      required: [ id, restaurantId, categoryId, name, price, currency, isAvailable, inStock, featureOnHome, displayOrder, createdAt, updatedAt ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        restaurantId:
+          type: string
+          format: uuid
+        categoryId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        price:
+          type: integer
+          description: Price in the smallest currency unit (e.g. cents).
+        currency:
+          type: string
+          example: usd
+        isAvailable:
+          type: boolean
+        inStock:
+          type: boolean
+          description: Mutable — item is currently in stock / sellable.
+        featureOnHome:
+          type: boolean
+          description: Mutable — surface this item on the restaurant home page.
+        displayOrder:
+          type: integer
+        modifierGroups:
+          type: array
+          description: Attached modifier groups; present on the single-item view.
+          items:
+            $ref: "#/components/schemas/ModifierGroup"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateMenuItemInput:
+      type: object
+      required: [ categoryId, name, price ]
+      properties:
+        restaurantId:
+          type: string
+          format: uuid
+          description: Required only for a super_admin.
+        categoryId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        price:
+          type: integer
+          description: Price in the smallest currency unit (e.g. cents).
+        currency:
+          type: string
+          default: usd
+        isAvailable:
+          type: boolean
+          default: true
+        inStock:
+          type: boolean
+          default: true
+        featureOnHome:
+          type: boolean
+          default: false
+        displayOrder:
+          type: integer
+          default: 0
+        modifierGroupIds:
+          type: array
+          description: Existing modifier groups to attach.
+          items:
+            type: string
+            format: uuid
+
+    UpdateMenuItemInput:
+      type: object
+      description: All fields optional; at least one must be present.
+      properties:
+        categoryId:
+          type: string
+          format: uuid
+          description: Moves the item to another category (same restaurant).
+        name:
+          type: string
+        description:
+          type: string
+          nullable: true
+        price:
+          type: integer
+        currency:
+          type: string
+        isAvailable:
+          type: boolean
+        inStock:
+          type: boolean
+        featureOnHome:
+          type: boolean
+        displayOrder:
+          type: integer
+        modifierGroupIds:
+          type: array
+          description: When present, replaces the full set of attached modifier groups.
+          items:
+            type: string
+            format: uuid
+
+    ModifierOption:
+      type: object
+      required: [ id, modifierGroupId, name, isIncluded, price, displayOrder, createdAt, updatedAt ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        modifierGroupId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        isIncluded:
+          type: boolean
+          description: Included in the base price (no surcharge) when true.
+        price:
+          type: integer
+          description: Surcharge in the smallest currency unit; ignored when isIncluded.
+        displayOrder:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    ModifierGroup:
+      type: object
+      required: [ id, restaurantId, name, isRequired, isMultiSelect, displayOrder, isActive, createdAt, updatedAt ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        restaurantId:
+          type: string
+          format: uuid
+        name:
+          type: string
+          example: Choose your spice
+        isRequired:
+          type: boolean
+          description: The diner must pick at least one option.
+        isMultiSelect:
+          type: boolean
+          description: More than one option may be chosen (false = single choice).
+        displayOrder:
+          type: integer
+        isActive:
+          type: boolean
+        options:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModifierOption"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    ModifierOptionInput:
+      type: object
+      required: [ name ]
+      properties:
+        name:
+          type: string
+        isIncluded:
+          type: boolean
+          default: false
+        price:
+          type: integer
+          default: 0
+          description: Surcharge in the smallest currency unit.
+        displayOrder:
+          type: integer
+
+    CreateModifierGroupInput:
+      type: object
+      required: [ name ]
+      properties:
+        restaurantId:
+          type: string
+          format: uuid
+          description: Required only for a super_admin.
+        name:
+          type: string
+        isRequired:
+          type: boolean
+          default: false
+        isMultiSelect:
+          type: boolean
+          default: false
+        displayOrder:
+          type: integer
+          default: 0
+        isActive:
+          type: boolean
+          default: true
+        options:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModifierOptionInput"
+
+    UpdateModifierGroupInput:
+      type: object
+      description: All fields optional; at least one must be present.
+      properties:
+        name:
+          type: string
+        isRequired:
+          type: boolean
+        isMultiSelect:
+          type: boolean
+        displayOrder:
+          type: integer
+        isActive:
+          type: boolean
+        options:
+          type: array
+          description: When present, replaces the group's full set of options.
+          items:
+            $ref: "#/components/schemas/ModifierOptionInput"
+
+    # -- Restaurant tables --------------------------------------------------
+    TableStatus:
+      type: string
+      enum: [ active, idle ]
+      description: active = a dining session is live; idle = the table is free.
+
+    Table:
+      type: object
+      required: [ id, restaurantId, tableNumber, code, name, title, capacity, status, qrSlug, qrUrl, createdAt, updatedAt ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        restaurantId:
+          type: string
+          format: uuid
+        tableNumber:
+          type: integer
+          description: Per-restaurant sequential number.
+          example: 1
+        code:
+          type: string
+          description: Formatted code, "t-" + zero-padded number.
+          example: t-01
+        name:
+          type: string
+          description: Unique display name, "<restaurant-slug> / <code>".
+          example: figandflame / t-01
+        title:
+          type: string
+          description: Customer-facing card title.
+          example: Table 01
+        capacity:
+          type: integer
+          example: 2
+        status:
+          $ref: "#/components/schemas/TableStatus"
+        qrSlug:
+          type: string
+          description: Opaque stable token encoded in the QR.
+        qrUrl:
+          type: string
+          description: The link the QR encodes (client renders it to save/print).
+          example: https://app.digidine.io/t/9f8c...e21
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    AddTableInput:
+      type: object
+      properties:
+        restaurantId:
+          type: string
+          format: uuid
+          description: Required only for a super_admin.
+        tableNumber:
+          type: integer
+          minimum: 1
+          description: Optional; auto-assigned (next per restaurant) when omitted.
+        capacity:
+          type: integer
+          default: 2
+        status:
+          $ref: "#/components/schemas/TableStatus"
+
+    UpdateTableInput:
+      type: object
+      description: All fields optional; at least one must be present.
+      properties:
+        tableNumber:
+          type: integer
+          minimum: 1
+        capacity:
+          type: integer
+        status:
+          $ref: "#/components/schemas/TableStatus"
+
+    # -- Restaurant settings ------------------------------------------------
+    RestaurantSettings:
+      type: object
+      required: [ id, restaurantId, payByCard, tipping, tabsAcrossOrders, salesTaxRate, currency, taxInclusivePricing, createdAt, updatedAt ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        restaurantId:
+          type: string
+          format: uuid
+        payByCard:
+          type: boolean
+          description: Accept card payments.
+        tipping:
+          type: boolean
+          description: Allow tipping.
+        tabsAcrossOrders:
+          type: boolean
+          description: Allow a tab to carry across multiple orders.
+        salesTaxRate:
+          type: number
+          format: double
+          description: Sales tax rate as a percentage, e.g. 8.25 = 8.25%.
+          example: 8.25
+        currency:
+          type: string
+          description: ISO currency code (uppercase), validated against the currencies list.
+          example: USD
+        taxInclusivePricing:
+          type: boolean
+          description: Prices already include tax (vs. tax added at checkout).
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    UpdateSettingsInput:
+      type: object
+      description: All fields optional; at least one must be present.
+      properties:
+        payByCard:
+          type: boolean
+        tipping:
+          type: boolean
+        tabsAcrossOrders:
+          type: boolean
+        salesTaxRate:
+          type: number
+          format: double
+          minimum: 0
+        currency:
+          type: string
+          description: ISO currency code; stored uppercase.
+          example: USD
+        taxInclusivePricing:
+          type: boolean
+
+    # -- Members ------------------------------------------------------------
+    MemberRole:
+      type: string
+      enum: [ owner, manager, staff ]
+
+    Member:
+      type: object
+      required: [ id, restaurantId, name, email, role, createdAt, updatedAt ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        restaurantId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+          description: Linked platform account, once provisioned.
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        role:
+          $ref: "#/components/schemas/MemberRole"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    InviteMemberInput:
+      type: object
+      required: [ name, email, role ]
+      properties:
+        restaurantId:
+          type: string
+          format: uuid
+          description: Required only for a super_admin.
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        role:
+          $ref: "#/components/schemas/MemberRole"
+        sendInvitationEmail:
+          type: boolean
+          default: true
+          description: Email an invitation to set a password. False creates the account silently.
+
+    EditMemberInput:
+      type: object
+      description: All fields optional; at least one must be present.
+      properties:
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        role:
+          $ref: "#/components/schemas/MemberRole"
+
+    # -- Subscription screen ------------------------------------------------
+    RestaurantSubscription:
+      type: object
+      required: [ status, trialEndsAt, plan, mrr, billing, nextInvoiceDate, lifetimeValue ]
+      properties:
+        status:
+          $ref: "#/components/schemas/RestaurantStatus"
+        trialEndsAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the trial ends; null if not on a trial.
+        plan:
+          nullable: true
+          description: The assigned plan; null if none.
+          type: object
+          required: [ id, name, price, currency, billingCycle ]
+          properties:
+            id:
+              type: string
+              format: uuid
+            name:
+              type: string
+            description:
+              type: string
+              nullable: true
+            price:
+              type: integer
+              description: Recurring price in the smallest currency unit.
+            currency:
+              type: string
+            billingCycle:
+              type: string
+              enum: [ monthly, yearly ]
+        mrr:
+          type: string
+          description: Monthly recurring revenue, e.g. "$79" (yearly plans / 12).
+          example: "$79"
+        billing:
+          type: string
+          description: Formatted price + cycle.
+          example: "$79/month"
+        nextInvoiceDate:
+          type: string
+          format: date-time
+          nullable: true
+          description: ISO date of the next expected invoice; null if no plan.
+        lifetimeValue:
+          type: string
+          description: Formatted sum of succeeded subscription payments.
+          example: "$158"
+
+    Invoice:
+      type: object
+      required: [ id, amount, currency, status, date ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        amount:
+          type: integer
+          description: Amount in the smallest currency unit.
+        currency:
+          type: string
+        status:
+          type: string
+          enum: [ pending, succeeded, failed, refunded ]
+        date:
+          type: string
+          format: date-time
+          description: When the payment was made.
+        failureReason:
+          type: string
+          description: Populated for failed / refunded payments.
+
+    # -- Analytics screen ---------------------------------------------------
+    RestaurantAnalytics:
+      type: object
+      required: [ windowDays, ordersToday, revenueToday, avgOrder, avgPrepTimeSeconds, ordersByDay, popularItems ]
+      properties:
+        windowDays:
+          type: integer
+          description: Window (days) the rolling metrics cover.
+          example: 30
+        ordersToday:
+          type: integer
+        revenueToday:
+          type: integer
+          description: Revenue from paid orders today, in the smallest currency unit.
+        avgOrder:
+          type: integer
+          description: Average paid-order value over the window, in the smallest currency unit.
+        avgPrepTimeSeconds:
+          type: integer
+          description: Average prep time over the window, in seconds (0 if unrecorded).
+        ordersByDay:
+          type: array
+          description: Orders per day across the window (gaps filled with 0).
+          items:
+            type: object
+            required: [ date, orders ]
+            properties:
+              date:
+                type: string
+                description: UTC date, "YYYY-MM-DD".
+                example: "2026-07-12"
+              orders:
+                type: integer
+        popularItems:
+          type: array
+          description: Top items by units sold over the window (paid orders).
+          items:
+            type: object
+            required: [ menuItemId, name, quantitySold, orders ]
+            properties:
+              menuItemId:
+                type: string
+                format: uuid
+              name:
+                type: string
+              quantitySold:
+                type: integer
+                description: Total units ordered (sum of quantity).
+              orders:
+                type: integer
+                description: Number of paid orders that included this item.
 
