@@ -431,6 +431,48 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
+  /auth/admins/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdParam"
+    delete:
+      operationId: deleteAdmin
+      summary: Permanently delete another super admin (delete_admins required)
+      description: |
+        Deletes the target super admin's account. The caller must be a
+        super_admin holding the `delete_admins` feature.
+
+        Guards: a caller cannot delete their own account (400); the target must
+        exist (404) and actually be a super_admin (400); and the last remaining
+        super admin cannot be deleted (409). Deletion cascades to the admin's
+        feature access list and notifications.
+      tags: [ auth ]
+      responses:
+        "200":
+          description: Admin deleted.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          deletedId:
+                            type: string
+                            format: uuid
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
   /auth/admins/{id}/roles:
     parameters:
       - $ref: "#/components/parameters/IdParam"
@@ -476,6 +518,103 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+
+  /auth/impersonate:
+    post:
+      operationId: startImpersonation
+      summary: Enter a restaurant's dashboard as a super admin (impersonate_restaurant required)
+      description: |
+        Authorizes and audits a super admin entering a restaurant's dashboard.
+        Does NOT change the caller's identity or issue a new token — a super
+        admin already has full access to any restaurant. Afterwards the client
+        keeps its own token and passes `restaurantId` on restaurant-scoped calls.
+        Records an `impersonated` activity-log entry attributed to the super admin.
+      tags: [ auth ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ restaurantId ]
+              properties:
+                restaurantId:
+                  type: string
+                  format: uuid
+      responses:
+        "200":
+          description: Impersonation started; restaurant context returned.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          restaurantId:
+                            type: string
+                            format: uuid
+                          name:
+                            type: string
+                          status:
+                            type: string
+                          startedAt:
+                            type: string
+                            format: date-time
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /auth/impersonate/stop:
+    post:
+      operationId: stopImpersonation
+      summary: End a super admin's impersonation of a restaurant (audit bookend)
+      description: |
+        Records the matching `impersonated` audit entry when a super admin
+        leaves a restaurant's dashboard. Stateless — no server session is held.
+      tags: [ auth ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ restaurantId ]
+              properties:
+                restaurantId:
+                  type: string
+                  format: uuid
+      responses:
+        "200":
+          description: Impersonation stopped.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          ok:
+                            type: boolean
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
 
   /auth/2fa/enroll:
     post:
@@ -940,6 +1079,52 @@ paths:
                         $ref: "#/components/schemas/Restaurant"
         "404":
           $ref: "#/components/responses/NotFound"
+
+  /restaurants/{id}/platform-fees/settle:
+    parameters:
+      - $ref: "#/components/parameters/IdParam"
+    post:
+      operationId: settlePlatformFee
+      summary: Record a platform-fee settlement (super_admin only)
+      description: |
+        Records a succeeded `platform_fee` payment against the restaurant,
+        reducing what it owes Digi Dine. Amount is in the smallest currency unit.
+      tags: [ restaurants ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ amount ]
+              properties:
+                amount:
+                  type: integer
+                  minimum: 1
+                  description: Amount settled, in the smallest currency unit.
+                currency:
+                  type: string
+                  default: usd
+      responses:
+        "201":
+          description: Settlement recorded.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Invoice"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
 
   # --------------------------------------------------------------- currencies ---
   /currencies:
@@ -1892,6 +2077,180 @@ paths:
                 $ref: "#/components/schemas/Error"
         "422":
           $ref: "#/components/responses/ValidationError"
+    delete:
+      operationId: deleteMember
+      summary: Delete a member and their login (staff_management_write)
+      description: |
+        Removes the member and deletes their linked platform account. The
+        restaurant owner cannot be deleted (400), nor can you delete your own
+        membership (400). A linked super_admin account is never deleted — only
+        the member row is removed. Returns 409 if the account cannot be deleted
+        because the user still owns another restaurant.
+      tags: [ members ]
+      responses:
+        "200":
+          description: Member deleted.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          deletedId:
+                            type: string
+                            format: uuid
+                          accountDeleted:
+                            type: boolean
+                            description: Whether the linked platform account was also deleted.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /restaurants/members/roles:
+    get:
+      operationId: listMemberFeatures
+      summary: List all member feature values, grouped by UI section
+      tags: [ members ]
+      responses:
+        "200":
+          description: MemberFeatures grouped by section (Operations, Menu, Setup, Business).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        additionalProperties:
+                          type: array
+                          items:
+                            $ref: "#/components/schemas/MemberFeature"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /restaurants/members/access-roles:
+    get:
+      operationId: getOwnMemberAccess
+      summary: The caller's own feature access for the restaurant
+      description: |
+        Returns the MemberFeatures the calling member holds for the resolved
+        restaurant. The owner reports the full set; a caller with no member row
+        (e.g. a super_admin) returns an empty list.
+      tags: [ members ]
+      parameters:
+        - $ref: "#/components/parameters/RestaurantIdQuery"
+      responses:
+        "200":
+          description: The caller's granted features.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/MemberFeature"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /restaurants/members/{id}/roles:
+    parameters:
+      - $ref: "#/components/parameters/IdParam"
+    get:
+      operationId: getMemberAccess
+      summary: Get a member's feature access list (staff_management_read)
+      tags: [ members ]
+      responses:
+        "200":
+          description: The member's granted features.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          memberId:
+                            type: string
+                            format: uuid
+                          accessList:
+                            type: array
+                            items:
+                              $ref: "#/components/schemas/MemberFeature"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateMemberAccess
+      summary: Replace a member's feature access list (staff_management_write)
+      description: |
+        Replaces the member's granted MemberFeatures. The owner's access cannot
+        be edited (owners have full access by default).
+      tags: [ members ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ accessList ]
+              properties:
+                accessList:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/MemberFeature"
+      responses:
+        "200":
+          description: The updated access list.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          memberId:
+                            type: string
+                            format: uuid
+                          accessList:
+                            type: array
+                            items:
+                              $ref: "#/components/schemas/MemberFeature"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
 
   # ---------------------------------------------------------------------------
   # Subscription screen: the restaurant's current plan and its invoice history.
@@ -2043,6 +2402,12 @@ paths:
                         $ref: "#/components/schemas/Order"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          description: Insufficient stock for a tracked menu item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "422":
           $ref: "#/components/responses/ValidationError"
     get:
@@ -2141,6 +2506,12 @@ paths:
                         $ref: "#/components/schemas/Order"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: Insufficient stock for a tracked menu item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "422":
           $ref: "#/components/responses/ValidationError"
     delete:
@@ -2212,6 +2583,55 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /orders/{id}/status:
+    parameters:
+      - $ref: "#/components/parameters/IdParam"
+    patch:
+      operationId: updateOrderStatus
+      summary: Update an order's lifecycle status
+      description: |
+        Focused status update. Sets the order's lifecycle `status`, appending an
+        entry to the timeline (and recording prep time the first time it reaches
+        `ready`). Any status may move to any other — only the enum value is
+        validated. Idempotent: setting the status the order already has returns
+        it unchanged, adding no new timeline entry.
+      tags: [ orders ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ status ]
+              properties:
+                status:
+                  $ref: "#/components/schemas/OrderStatus"
+                note:
+                  type: string
+                  description: Optional note recorded on the status-change timeline entry.
+      responses:
+        "200":
+          description: The updated order.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Order"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Insufficient stock for a tracked menu item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -2260,6 +2680,12 @@ components:
             $ref: "#/components/schemas/Error"
     NotFound:
       description: Resource not found.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: The request conflicts with the current state (e.g. deleting the last super admin).
       content:
         application/json:
           schema:
@@ -2325,6 +2751,8 @@ components:
         - view_admins
         - edit_admins_access
         - invite_members
+        - delete_admins
+        - impersonate_restaurant
     Error:
       allOf:
         - $ref: "#/components/schemas/ResponseEnvelope"
@@ -2567,6 +2995,10 @@ components:
           format: uuid
           nullable: true
           description: Assigned subscription plan id (FK to subscription_plans).
+        platformFeePercentage:
+          type: number
+          nullable: true
+          description: Per-restaurant platform-fee override (percent); null falls back to the plan's default.
         logoId:
           type: string
           format: uuid
@@ -2674,6 +3106,12 @@ components:
         subscriptionId:
           type: string
           format: uuid
+        platformFeePercentage:
+          type: number
+          nullable: true
+          minimum: 0
+          maximum: 100
+          description: Per-restaurant platform-fee override (percent); null clears it so the plan default applies. Super-admin only.
         logoId:
           type: string
           format: uuid
@@ -2723,6 +3161,10 @@ components:
           example: USD
         billingCycle:
           $ref: "#/components/schemas/BillingCycle"
+        platformFeePercentage:
+          type: number
+          description: Default Digi Dine platform-fee rate for restaurants on this plan, as a percentage (0–100).
+          example: 15
         isActive:
           type: boolean
         logoId:
@@ -2762,6 +3204,12 @@ components:
           example: USD
         billingCycle:
           $ref: "#/components/schemas/BillingCycle"
+        platformFeePercentage:
+          type: number
+          minimum: 0
+          maximum: 100
+          default: 0
+          description: Default platform-fee rate (percent).
         isActive:
           type: boolean
           default: true
@@ -2784,6 +3232,12 @@ components:
           example: USD
         billingCycle:
           $ref: "#/components/schemas/BillingCycle"
+        platformFeePercentage:
+          type: number
+          minimum: 0
+          maximum: 100
+          default: 0
+          description: Default platform-fee rate (percent).
         isActive:
           type: boolean
           default: true
@@ -2805,6 +3259,11 @@ components:
           type: string
         billingCycle:
           $ref: "#/components/schemas/BillingCycle"
+        platformFeePercentage:
+          type: number
+          minimum: 0
+          maximum: 100
+          description: Default platform-fee rate (percent).
         isActive:
           type: boolean
     Feature:
@@ -3225,6 +3684,10 @@ components:
         inStock:
           type: boolean
           description: Mutable — item is currently in stock / sellable.
+        stockCount:
+          type: integer
+          nullable: true
+          description: Inventory count; null = untracked. Deducted as orders are placed; the item goes out of stock at 0.
         featureOnHome:
           type: boolean
           description: Mutable — surface this item on the restaurant home page.
@@ -3269,6 +3732,11 @@ components:
         inStock:
           type: boolean
           default: true
+        stockCount:
+          type: integer
+          nullable: true
+          minimum: 0
+          description: Optional inventory count; a number tracks stock, null/omitted = untracked.
         featureOnHome:
           type: boolean
           default: false
@@ -3303,6 +3771,11 @@ components:
           type: boolean
         inStock:
           type: boolean
+        stockCount:
+          type: integer
+          nullable: true
+          minimum: 0
+          description: Set/adjust the inventory count; a number tracks stock, null = untracked.
         featureOnHome:
           type: boolean
         displayOrder:
@@ -3470,6 +3943,15 @@ components:
           type: string
           description: Customer-facing card title.
           example: Table 01
+        nickname:
+          type: string
+          nullable: true
+          description: Optional free-form label for the table.
+          example: Window seat
+        cta:
+          type: string
+          nullable: true
+          description: Optional call-to-action shown on the table's customer ordering page.
         capacity:
           type: integer
           example: 2
@@ -3500,6 +3982,14 @@ components:
           type: integer
           minimum: 1
           description: Optional; auto-assigned (next per restaurant) when omitted.
+        nickname:
+          type: string
+          nullable: true
+          description: Optional free-form label, e.g. "Window seat".
+        cta:
+          type: string
+          nullable: true
+          description: Optional call-to-action for the customer ordering page.
         capacity:
           type: integer
           default: 2
@@ -3513,6 +4003,14 @@ components:
         tableNumber:
           type: integer
           minimum: 1
+        nickname:
+          type: string
+          nullable: true
+          description: Free-form label; pass null or "" to clear it.
+        cta:
+          type: string
+          nullable: true
+          description: Call-to-action for the customer ordering page; pass null or "" to clear.
         capacity:
           type: integer
         status:
@@ -3583,6 +4081,34 @@ components:
       type: string
       enum: [ owner, manager, staff ]
 
+    MemberFeature:
+      type: string
+      description: >-
+        A per-feature permission a restaurant member can be granted (one read
+        and one write value per operation). The restaurant owner and any
+        super_admin bypass these checks.
+      enum:
+        - live_orders_read
+        - live_orders_write
+        - orders_history_read
+        - orders_history_write
+        - categories_read
+        - categories_write
+        - menu_read
+        - menu_write
+        - tables_read
+        - tables_write
+        - branding_read
+        - branding_write
+        - settings_read
+        - settings_write
+        - staff_management_read
+        - staff_management_write
+        - subscription_read
+        - subscription_write
+        - analytics_read
+        - analytics_write
+
     Member:
       type: object
       required: [ id, restaurantId, name, email, role, createdAt, updatedAt ]
@@ -3646,7 +4172,7 @@ components:
     # -- Subscription screen ------------------------------------------------
     RestaurantSubscription:
       type: object
-      required: [ status, trialEndsAt, plan, mrr, billing, nextInvoiceDate, lifetimeValue ]
+      required: [ status, trialEndsAt, plan, mrr, billing, nextInvoiceDate, lifetimeValue, platformFee ]
       properties:
         status:
           $ref: "#/components/schemas/RestaurantStatus"
@@ -3694,6 +4220,31 @@ components:
           type: string
           description: Formatted sum of succeeded subscription payments.
           example: "$158"
+        platformFee:
+          type: object
+          description: Digi Dine platform fee owed on this restaurant's paid orders.
+          required: [ ratePercentage, feesAccrued, feesSettled, amountOwed, amountOwedCents ]
+          properties:
+            ratePercentage:
+              type: number
+              description: Effective rate — restaurant override, else plan default, else 0.
+              example: 15
+            feesAccrued:
+              type: string
+              description: Fee accrued on paid orders, formatted.
+              example: "$120"
+            feesSettled:
+              type: string
+              description: Platform-fee settlements already recorded, formatted.
+              example: "$40"
+            amountOwed:
+              type: string
+              description: Outstanding balance owed to Digi Dine, formatted.
+              example: "$80"
+            amountOwedCents:
+              type: integer
+              description: Outstanding balance in the smallest currency unit.
+              example: 8000
 
     Invoice:
       type: object
