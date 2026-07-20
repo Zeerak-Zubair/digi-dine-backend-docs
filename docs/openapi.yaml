@@ -1589,6 +1589,35 @@ paths:
           $ref: "#/components/responses/NotFound"
         "422":
           $ref: "#/components/responses/ValidationError"
+    delete:
+      operationId: deleteCategory
+      summary: Delete a menu category
+      description: |
+        Deletes the category and returns its id. The category must be empty:
+        the request is rejected with 409 while it still has menu items, so the
+        caller must move or delete those items first. Existing orders are
+        unaffected — they snapshot item name/price at order time.
+      tags: [ menu ]
+      responses:
+        "200":
+          description: Category deleted.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          id:
+                            type: string
+                            format: uuid
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
 
   /restaurants/menu/items:
     post:
@@ -1703,6 +1732,32 @@ paths:
           $ref: "#/components/responses/NotFound"
         "422":
           $ref: "#/components/responses/ValidationError"
+    delete:
+      operationId: deleteMenuItem
+      summary: Delete a menu item
+      description: |
+        Deletes the item and returns its id. Its modifier-group links are
+        removed; the shared modifier groups themselves are left intact. Existing
+        orders are unaffected — they snapshot item name/price at order time.
+      tags: [ menu ]
+      responses:
+        "200":
+          description: Menu item deleted.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          id:
+                            type: string
+                            format: uuid
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /restaurants/menu/modifier-groups:
     post:
@@ -3952,6 +4007,10 @@ components:
           type: string
           nullable: true
           description: Optional call-to-action shown on the table's customer ordering page.
+        description:
+          type: string
+          nullable: true
+          description: Optional free-form description / notes about the table.
         capacity:
           type: integer
           example: 2
@@ -3990,6 +4049,10 @@ components:
           type: string
           nullable: true
           description: Optional call-to-action for the customer ordering page.
+        description:
+          type: string
+          nullable: true
+          description: Optional free-form description / notes about the table.
         capacity:
           type: integer
           default: 2
@@ -4011,6 +4074,10 @@ components:
           type: string
           nullable: true
           description: Call-to-action for the customer ordering page; pass null or "" to clear.
+        description:
+          type: string
+          nullable: true
+          description: Free-form description / notes; pass null or "" to clear it.
         capacity:
           type: integer
         status:
