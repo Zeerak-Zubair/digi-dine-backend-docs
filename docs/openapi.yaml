@@ -71,6 +71,7 @@ tags:
   - name: revenue
   - name: menu
   - name: tables
+  - name: qr-designs
   - name: settings
   - name: members
   - name: subscription
@@ -1975,6 +1976,204 @@ paths:
                 $ref: "#/components/schemas/Error"
         "422":
           $ref: "#/components/responses/ValidationError"
+    delete:
+      operationId: deleteTable
+      summary: Delete a table
+      description: |
+        Removes a table. Historical orders are preserved (their `table_id` is
+        set to null). A table with a live dining session (status `active`)
+        cannot be deleted — end the session first. Requires `tables_write`.
+      tags: [ tables ]
+      responses:
+        "200":
+          description: Table deleted.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          id:
+                            type: string
+                            format: uuid
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The table has a live dining session and cannot be deleted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  # ---------------------------------------------------------------------------
+  # Restaurant QR designs: the table QR code design (1:1 per restaurant).
+  # Colours, shape, optional logo, print frame, error correction. Named presets
+  # (Classic/Rounded/Dots/Branded) are server-defined, not stored. Restaurant
+  # resolved from the caller; super_admin passes `restaurantId`.
+  # ---------------------------------------------------------------------------
+  /restaurants/qr-designs:
+    get:
+      operationId: getQrDesign
+      summary: Get the restaurant's QR design (or preview a preset)
+      description: |
+        Returns the restaurant's current stored QR design. With `?preset=<name>`
+        it instead returns that preset's resolved values as a preview, without
+        persisting them. Requires `qr_design_read`.
+      tags: [ qr-designs ]
+      parameters:
+        - $ref: "#/components/parameters/RestaurantIdQuery"
+        - name: preset
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/QrDesignPreset"
+          description: When set, preview this preset instead of the stored design.
+      responses:
+        "200":
+          description: The QR design (stored, or a preset preview).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/QrDesign"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    patch:
+      operationId: updateQrDesign
+      summary: Update the QR design (partial)
+      description: |
+        Partially updates the stored QR design. Nested groups merge shallowly:
+        sending `colors.foreground` alone keeps the other colour keys. Requires
+        `qr_design_write`.
+      tags: [ qr-designs ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateQrDesignInput"
+      responses:
+        "200":
+          description: The updated QR design.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/QrDesign"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /restaurants/qr-designs/presets:
+    get:
+      operationId: listQrDesignPresets
+      summary: List the server-defined QR design presets
+      description: |
+        Returns every preset (Classic, Rounded, Dots, Branded) keyed by name,
+        each with its resolved values. Requires `qr_design_read`.
+      tags: [ qr-designs ]
+      parameters:
+        - $ref: "#/components/parameters/RestaurantIdQuery"
+      responses:
+        "200":
+          description: Presets keyed by name.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        additionalProperties:
+                          $ref: "#/components/schemas/QrDesignPresetValues"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /restaurants/qr-designs/apply-preset:
+    post:
+      operationId: applyQrDesignPreset
+      summary: Apply a preset to the QR design
+      description: |
+        Overwrites the stored design with the named preset's values and records
+        the preset. Requires `qr_design_write`.
+      tags: [ qr-designs ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApplyPresetInput"
+      responses:
+        "200":
+          description: The design after applying the preset.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/QrDesign"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /restaurants/qr-designs/reset:
+    post:
+      operationId: resetQrDesign
+      summary: Reset the QR design to the Classic default
+      description: |
+        Resets the design to the Classic preset and clears any logo. Requires
+        `qr_design_write`.
+      tags: [ qr-designs ]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                restaurantId:
+                  type: string
+                  format: uuid
+                  description: Super-admin only; targets a specific restaurant.
+      responses:
+        "200":
+          description: The reset QR design.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ResponseEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/QrDesign"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   # ---------------------------------------------------------------------------
   # Restaurant settings: payment flags + tax/currency config (1:1 per restaurant).
@@ -4023,6 +4222,13 @@ components:
           type: string
           description: The link the QR encodes (client renders it to save/print).
           example: https://app.digidine.io/t/9f8c...e21
+        qrDesign:
+          allOf:
+            - $ref: "#/components/schemas/QrDesign"
+          description: |
+            The restaurant's QR code design (one shared by all of its tables).
+            Present on table reads so the styled QR can be rendered without a
+            second request; identical across every table in a listing.
         createdAt:
           type: string
           format: date-time
@@ -4082,6 +4288,189 @@ components:
           type: integer
         status:
           $ref: "#/components/schemas/TableStatus"
+
+    # -- Restaurant QR designs ----------------------------------------------
+    QrDesignPreset:
+      type: string
+      enum: [ classic, rounded, dots, branded ]
+      description: Server-defined starting-point preset.
+    QrBodyShape:
+      type: string
+      enum: [ Rounded, Extra, Dots, Square ]
+      description: Module (body) pattern of the QR code.
+    QrEyeFrame:
+      type: string
+      enum: [ Square, Rounded ]
+      description: Outer shape of the three finder (eye) frames.
+    QrEyeCentre:
+      type: string
+      enum: [ Square, Rounded, Circle ]
+      description: Shape of the inner dot of the three finder (eye) patterns.
+    QrErrorCorrectionLevel:
+      type: string
+      enum: [ L, M, Q, H ]
+      description: Error-correction level; H is recommended behind a logo.
+
+    QrColors:
+      type: object
+      required: [ foreground, gradient, transparentBackground, background ]
+      properties:
+        foreground:
+          type: string
+          description: Hex colour of the QR modules.
+          example: "#00000F"
+        gradient:
+          type: boolean
+          description: Apply a gradient to the foreground.
+        transparentBackground:
+          type: boolean
+          description: Render the background transparent (ignores `background`).
+        background:
+          type: string
+          description: Hex colour of the background.
+          example: "#FFFFFF"
+
+    QrShape:
+      type: object
+      required: [ body, eyeFrame, eyeCentre, customEyeColour ]
+      properties:
+        body:
+          $ref: "#/components/schemas/QrBodyShape"
+        eyeFrame:
+          $ref: "#/components/schemas/QrEyeFrame"
+        eyeCentre:
+          $ref: "#/components/schemas/QrEyeCentre"
+        customEyeColour:
+          type: boolean
+          description: Allow the eye patterns a colour distinct from the body.
+
+    QrPrintFrame:
+      type: object
+      required: [ showCta, label, labelColour ]
+      properties:
+        showCta:
+          type: boolean
+          description: Show the call-to-action label beneath the code.
+        label:
+          type: string
+          example: SCAN TO ORDER
+        labelColour:
+          type: string
+          description: Hex colour of the label text.
+          example: "#3DFAFF"
+
+    QrErrorCorrection:
+      type: object
+      required: [ level ]
+      properties:
+        level:
+          $ref: "#/components/schemas/QrErrorCorrectionLevel"
+
+    QrDesignPresetValues:
+      type: object
+      description: The values a preset carries (identity/logo/timestamps excluded).
+      required: [ colors, shape, printFrame, errorCorrection ]
+      properties:
+        colors:
+          $ref: "#/components/schemas/QrColors"
+        shape:
+          $ref: "#/components/schemas/QrShape"
+        printFrame:
+          $ref: "#/components/schemas/QrPrintFrame"
+        errorCorrection:
+          $ref: "#/components/schemas/QrErrorCorrection"
+
+    QrDesign:
+      type: object
+      required: [ id, restaurantId, preset, colors, shape, printFrame, errorCorrection, createdAt, updatedAt ]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Empty string when the payload is a preset preview.
+        restaurantId:
+          type: string
+          format: uuid
+        preset:
+          $ref: "#/components/schemas/QrDesignPreset"
+        colors:
+          $ref: "#/components/schemas/QrColors"
+        shape:
+          $ref: "#/components/schemas/QrShape"
+        logoId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Optional logo overlaid on the QR (media_assets id).
+        logoUrl:
+          type: string
+          nullable: true
+          description: Public URL of the logo asset, resolved from logoId.
+        printFrame:
+          $ref: "#/components/schemas/QrPrintFrame"
+        errorCorrection:
+          $ref: "#/components/schemas/QrErrorCorrection"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    UpdateQrDesignInput:
+      type: object
+      description: |
+        All fields optional; at least one must be present. Nested groups merge
+        shallowly onto the stored values.
+      properties:
+        restaurantId:
+          type: string
+          format: uuid
+          description: Required only for a super_admin.
+        colors:
+          type: object
+          description: Partial colours; provided keys overwrite, others are kept.
+          properties:
+            foreground: { type: string }
+            gradient: { type: boolean }
+            transparentBackground: { type: boolean }
+            background: { type: string }
+        shape:
+          type: object
+          description: Partial shape; provided keys overwrite, others are kept.
+          properties:
+            body: { $ref: "#/components/schemas/QrBodyShape" }
+            eyeFrame: { $ref: "#/components/schemas/QrEyeFrame" }
+            eyeCentre: { $ref: "#/components/schemas/QrEyeCentre" }
+            customEyeColour: { type: boolean }
+        logoId:
+          type: string
+          format: uuid
+          nullable: true
+          description: media_assets id, or null to clear the logo.
+        printFrame:
+          type: object
+          description: Partial print frame; provided keys overwrite, others kept.
+          properties:
+            showCta: { type: boolean }
+            label: { type: string }
+            labelColour: { type: string }
+        errorCorrection:
+          description: Accepts { level } or a bare level string.
+          oneOf:
+            - $ref: "#/components/schemas/QrErrorCorrection"
+            - $ref: "#/components/schemas/QrErrorCorrectionLevel"
+
+    ApplyPresetInput:
+      type: object
+      required: [ preset ]
+      properties:
+        preset:
+          $ref: "#/components/schemas/QrDesignPreset"
+        restaurantId:
+          type: string
+          format: uuid
+          description: Required only for a super_admin.
 
     # -- Restaurant settings ------------------------------------------------
     RestaurantSettings:
@@ -4165,6 +4554,8 @@ components:
         - menu_write
         - tables_read
         - tables_write
+        - qr_design_read
+        - qr_design_write
         - branding_read
         - branding_write
         - settings_read
