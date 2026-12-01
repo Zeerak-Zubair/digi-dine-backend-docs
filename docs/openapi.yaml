@@ -1,16 +1,17 @@
 openapi: 3.0.3
 info:
-  title: Digi Dine Backend - Edge Functions
+  title: Digi Dine Backend API
   description: |
-    API documentation for Supabase Edge Functions.
+    API documentation for the Digi Dine backend (Spring Boot, self-hosted).
 
-    Each function is served under `/functions/v1/<function-name>`; the server URL
-    below already includes that prefix, so paths here begin at the function name
-    (e.g. `/restaurants`, `/auth/login`).
+    Paths begin at the server root (e.g. `/restaurants`, `/auth/login`). The paths,
+    bodies and responses are the same as the former Supabase edge functions; only the
+    base URL changed (no `/functions/v1` prefix and no `apikey`).
 
-    Authentication uses a Supabase JWT passed as `Authorization: Bearer <token>`.
-    Most endpoints require a `super_admin` role, enforced via Row Level Security.
-    The `/auth/login` and `/auth/refresh` endpoints are public.
+    Authentication uses the access token from `/auth/login`, passed as
+    `Authorization: Bearer <token>`. Access depends on the caller's role, admin
+    features and restaurant member features. The `/auth/login`, `/auth/refresh`,
+    `/auth/google` and `/auth/forgot-password` endpoints are public.
 
     For accounts with 2FA enabled, a password-only (AAL1) session cannot reach
     protected endpoints: they respond `403 "Two-factor authentication required"`
@@ -33,31 +34,40 @@ info:
     The per-endpoint schemas below describe the shape of `data`. The CSV export
     endpoint is the only non-JSON response and is not wrapped.
 
-    ## Live orders (WebSocket)
+    ## Live orders (Server-Sent Events)
 
-    Real-time order tracking is served outside this REST document by a WebSocket
-    function at `/functions/v1/live-orders`. Connect with the restaurant user's
-    access token as a query param (browsers cannot set an Authorization header
-    on a WebSocket):
+    Real-time order tracking is a Server-Sent Events stream at `GET /live-orders`
+    (`Accept: text/event-stream`). Authenticate with `Authorization: Bearer <JWT>`
+    (e.g. with a fetch-based SSE client), or, for a plain browser `EventSource`,
+    which can't set headers, with `?access_token=<JWT>`. A super admin also passes
+    `?restaurantId=`. Auth and permission failures are normal JSON error
+    responses (401 / 403 / 422) before the stream opens.
 
     ```
-    wss://<project>.supabase.co/functions/v1/live-orders?apikey=<ANON_KEY>&access_token=<JWT>
+    const es = new EventSource(`${API}/live-orders?access_token=${JWT}`);
+    es.addEventListener("snapshot", (e) => setOrders(JSON.parse(e.data).orders));
+    es.addEventListener("change", (e) => applyChange(JSON.parse(e.data)));
     ```
 
-    The server sends a `{ "type": "snapshot", "orders": [...] }` frame on
-    connect, then a `{ "type": "change", "event": "INSERT|UPDATE|DELETE", ... }`
-    frame per live change to that restaurant's orders. `Order` frames use the
-    same schema as the REST endpoints.
-  version: 1.6.0
+    Events (the event name is the frame's `type`; `data` is the JSON frame):
+    `snapshot` once with `{ "type": "snapshot", "orders": [...] }`, then
+    `change` with `{ "type": "change", "event": "INSERT|UPDATE|DELETE", "order": Order|null, "id": "..." }`
+    per committed change to that restaurant's orders, and `ping` every ~25s.
+    `Order` uses the same schema as the REST endpoints. Streams end after 30
+    minutes; `EventSource` reconnects automatically and receives a fresh snapshot.
+  version: 2.0.0
 servers:
-  - url: https://xgyyialcmzsjrrbfpnxi.supabase.co/functions/v1
-    description: dev development
-  - url: https://{projectRef}.supabase.co/functions/v1
-    description: Production
+  - url: http://localhost:8080
+    description: Local (docker compose)
+  - url: http://{host}:{port}
+    description: Self-hosted server
     variables:
-      projectRef:
-        default: your-project-ref
-        description: Your Supabase project reference ID
+      host:
+        default: localhost
+        description: The machine running docker compose
+      port:
+        default: "8080"
+        description: API_PORT in .env
 
 security:
   - bearerAuth: [ ]
@@ -2624,8 +2634,8 @@ paths:
   # ---------------------------------------------------------------------------
   # Orders: multi-item orders with a status timeline and embedded payment.
   # Restaurant resolved from the caller; super_admin passes `restaurantId`.
-  # Live tracking of these orders is served over a WebSocket by a separate
-  # function — see the `live-orders` note in the API description.
+  # Live tracking of these orders is the `GET /live-orders` event stream; see
+  # the `live-orders` note in the API description.
   # ---------------------------------------------------------------------------
   /orders:
     post:
@@ -2892,7 +2902,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: Supabase access token (JWT).
+      description: Access token (JWT) from /auth/login.
 
   parameters:
     IdParam:
